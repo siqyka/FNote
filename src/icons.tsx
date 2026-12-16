@@ -96,6 +96,17 @@ export function NoteIcon({ size = 20 }: IconProps) {
   );
 }
 
+export function SettingsIcon({ size = 16 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...stroke} aria-hidden="true">
+      <path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h7M15 18h5" />
+      <circle cx="15" cy="6" r="2" />
+      <circle cx="9" cy="12" r="2" />
+      <circle cx="13" cy="18" r="2" />
+    </svg>
+  );
+}
+
 export function AlertIcon({ size = 16 }: IconProps) {
   return (
     <svg width={size} height={size} viewBox="0 0 24 24" {...stroke} aria-hidden="true">

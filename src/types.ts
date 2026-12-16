@@ -6,3 +6,8 @@ export type Note = {
   created_at: number;
   updated_at: number;
 };
+
+export type HotkeyState = {
+  hotkey: string;
+  error: string | null;
+};

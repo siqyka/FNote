@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { Note } from "../types";
+import type { HotkeyState, Note } from "../types";
 
 /**
  * When the UI is opened in a plain browser (`npm run dev` without Tauri) we
@@ -78,11 +78,20 @@ export async function saveNotes(notes: Note[]): Promise<void> {
   window.localStorage.setItem(LOCAL_KEY, JSON.stringify(notes));
 }
 
-export async function getHotkeyFailure(): Promise<string | null> {
+export async function getHotkeyState(): Promise<HotkeyState> {
   if (isTauriRuntime) {
-    return invoke<string | null>("hotkey_failure");
+    return invoke<HotkeyState>("hotkey_state");
   }
-  return null;
+  const stored = window.localStorage.getItem("fnote.hotkey");
+  return { hotkey: stored || "Alt+Space", error: null };
+}
+
+export async function setHotkey(hotkey: string): Promise<HotkeyState> {
+  if (isTauriRuntime) {
+    return invoke<HotkeyState>("set_hotkey", { hotkey });
+  }
+  window.localStorage.setItem("fnote.hotkey", hotkey);
+  return { hotkey, error: null };
 }
 
 export async function hideMainWindow(): Promise<void> {

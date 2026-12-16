@@ -176,6 +176,124 @@ textarea {
   color: #fff;
 }
 
+.win-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+/* ---------- settings panel ---------- */
+
+.settings-panel {
+  position: absolute;
+  top: 48px;
+  right: 14px;
+  z-index: 20;
+  width: 310px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  background: #fff;
+  box-shadow: 0 18px 40px -16px rgba(44, 38, 92, 0.35);
+  animation: enter 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.settings-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 6px;
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.settings-head .icon-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 0 12px;
+}
+
+.settings-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.settings-desc {
+  display: block;
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.hotkey-current {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  justify-content: flex-end;
+}
+
+.primary-btn {
+  width: 100%;
+  padding: 8px 12px;
+  border: none;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #7a5cff, #4f8cff);
+  color: #fff;
+  font-size: 12.5px;
+  box-shadow: 0 6px 14px -6px rgba(108, 92, 231, 0.5);
+  transition: filter 0.15s, transform 0.15s;
+}
+
+.primary-btn:hover {
+  filter: brightness(1.06);
+  transform: translateY(-1px);
+}
+
+.recording-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border: 1px dashed rgba(108, 92, 231, 0.5);
+  border-radius: 10px;
+  background: rgba(108, 92, 231, 0.06);
+  color: var(--accent);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.recording-box span {
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 400;
+}
+
+.settings-error {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #fff4e5;
+  color: #8a5a00;
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+
+.settings-tip {
+  margin: 10px 0 0;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
 /* ---------- banner ---------- */
 
 .banner {

@@ -1,4 +1,8 @@
-use std::{fs, path::PathBuf, sync::Mutex};
+use std::{
+    fs,
+    path::PathBuf,
+    sync::{Arc, Mutex},
+};
 
 use serde::{Deserialize, Serialize};
 use tauri::{
@@ -6,9 +10,11 @@ use tauri::{
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     AppHandle, Emitter, Manager, State, WindowEvent,
 };
-use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut, ShortcutState};
+use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 
-const HOTKEY_LABEL: &str = "Alt+Space";
+fn default_hotkey() -> String {
+    "Alt+Space".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Note {
@@ -23,12 +29,41 @@ struct Note {
     updated_at: u64,
 }
 
-/// Remembers why the global shortcut could not be registered, so the UI can
-/// show a banner instead of failing silently.
-struct HotkeyFailure(Mutex<Option<String>>);
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct AppConfig {
+    #[serde(default = "default_hotkey")]
+    hotkey: String,
+}
 
-fn toggle_shortcut() -> Shortcut {
-    Shortcut::new(Some(Modifiers::ALT), Code::Space)
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            hotkey: default_hotkey(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+struct HotkeyState {
+    hotkey: String,
+    error: Option<String>,
+}
+
+#[derive(Clone)]
+struct HotkeyRuntime {
+    current: Arc<Mutex<Option<Shortcut>>>,
+    configured: Arc<Mutex<String>>,
+    failure: Arc<Mutex<Option<String>>>,
+}
+
+impl Default for HotkeyRuntime {
+    fn default() -> Self {
+        Self {
+            current: Arc::new(Mutex::new(None)),
+            configured: Arc::new(Mutex::new(default_hotkey())),
+            failure: Arc::new(Mutex::new(None)),
+        }
+    }
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -49,12 +84,63 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-fn notes_file(app: &AppHandle) -> Result<PathBuf, String> {
+fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
     let dir = app
         .path()
         .app_data_dir()
         .map_err(|err| format!("无法定位数据目录: {err}"))?;
-    Ok(dir.join("notes.json"))
+    Ok(dir.join(name))
+}
+
+fn notes_file(app: &AppHandle) -> Result<PathBuf, String> {
+    data_file(app, "notes.json")
+}
+
+fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
+    data_file(app, "config.json")
+}
+
+fn load_config(app: &AppHandle) -> AppConfig {
+    config_file(app)
+        .ok()
+        .filter(|path| path.exists())
+        .and_then(|path| fs::read_to_string(path).ok())
+        .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn save_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
+    let path = config_file(app)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| "无效的配置文件路径".to_string())?;
+    fs::create_dir_all(dir).map_err(|err| format!("创建数据目录失败: {err}"))?;
+    let json = serde_json::to_string_pretty(config).map_err(|err| err.to_string())?;
+    let tmp = dir.join("config.json.tmp");
+    fs::write(&tmp, json.as_bytes()).map_err(|err| format!("写入配置失败: {err}"))?;
+    fs::rename(&tmp, &path).map_err(|err| format!("保存配置失败: {err}"))?;
+    Ok(())
+}
+
+fn register_shortcut(app: &AppHandle, hotkey: &str) -> Result<Shortcut, String> {
+    let shortcut: Shortcut = hotkey
+        .parse()
+        .map_err(|_| format!("无法识别的热键格式: {hotkey}"))?;
+    app.global_shortcut()
+        .register(shortcut)
+        .map_err(|err| err.to_string())?;
+    Ok(shortcut)
+}
+
+fn current_hotkey_state(runtime: &HotkeyRuntime) -> HotkeyState {
+    HotkeyState {
+        hotkey: runtime
+            .configured
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default(),
+        error: runtime.failure.lock().ok().and_then(|guard| guard.clone()),
+    }
 }
 
 #[tauri::command]
@@ -99,22 +185,98 @@ fn hide_window(app: AppHandle) {
 }
 
 #[tauri::command]
-fn hotkey_failure(state: State<'_, HotkeyFailure>) -> Option<String> {
-    state.0.lock().ok().and_then(|guard| guard.clone())
+fn hotkey_state(state: State<'_, HotkeyRuntime>) -> HotkeyState {
+    current_hotkey_state(&state)
+}
+
+#[tauri::command]
+fn set_hotkey(
+    app: AppHandle,
+    state: State<'_, HotkeyRuntime>,
+    hotkey: String,
+) -> Result<HotkeyState, String> {
+    let trimmed = hotkey.trim().to_string();
+    let previous = state.current.lock().ok().and_then(|guard| *guard);
+    let previous_configured = state
+        .configured
+        .lock()
+        .map(|guard| guard.clone())
+        .unwrap_or_default();
+
+    if let Some(prev) = previous {
+        let _ = app.global_shortcut().unregister(prev);
+    }
+
+    match register_shortcut(&app, &trimmed) {
+        Ok(shortcut) => {
+            let canonical = shortcut.into_string();
+            if let Err(err) = save_config(
+                &app,
+                &AppConfig {
+                    hotkey: canonical.clone(),
+                },
+            ) {
+                let _ = app.global_shortcut().unregister(shortcut);
+                if let Some(prev) = previous {
+                    let _ = app.global_shortcut().register(prev);
+                }
+                return Err(format!("保存热键配置失败: {err}"));
+            }
+
+            if let Ok(mut slot) = state.current.lock() {
+                *slot = Some(shortcut);
+            }
+            if let Ok(mut slot) = state.configured.lock() {
+                *slot = canonical.clone();
+            }
+            if let Ok(mut slot) = state.failure.lock() {
+                *slot = None;
+            }
+            Ok(HotkeyState {
+                hotkey: canonical,
+                error: None,
+            })
+        }
+        Err(err) => {
+            if let Some(prev) = previous {
+                let _ = app.global_shortcut().register(prev);
+                if let Ok(mut slot) = state.current.lock() {
+                    *slot = Some(prev);
+                }
+            }
+            if let Ok(mut slot) = state.configured.lock() {
+                *slot = previous_configured;
+            }
+            let message = format!("注册热键失败：可能已被其他程序占用（{err}）");
+            if let Ok(mut slot) = state.failure.lock() {
+                *slot = Some(message.clone());
+            }
+            Err(message)
+        }
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let runtime = HotkeyRuntime::default();
+    let handler_runtime = runtime.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
-                .with_handler(|app, shortcut, event| {
-                    if *shortcut == toggle_shortcut()
-                        && event.state() == ShortcutState::Pressed
-                    {
+                .with_handler(move |app, shortcut, event| {
+                    if event.state() != ShortcutState::Pressed {
+                        return;
+                    }
+                    let active = handler_runtime
+                        .current
+                        .lock()
+                        .ok()
+                        .and_then(|guard| *guard);
+                    if active == Some(*shortcut) {
                         toggle_main_window(app);
                     }
                 })
@@ -124,19 +286,30 @@ pub fn run() {
             load_notes,
             save_notes,
             hide_window,
-            hotkey_failure
+            hotkey_state,
+            set_hotkey
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let handle = app.handle().clone();
-            app.manage(HotkeyFailure(Mutex::new(None)));
+            app.manage(runtime.clone());
 
-            if let Err(err) = handle.global_shortcut().register(toggle_shortcut()) {
-                let message = format!(
-                    "全局热键 {HOTKEY_LABEL} 注册失败，可能已被其他程序占用（{err}）。请先关闭占用该热键的程序后重启 FNote，或使用托盘图标打开。"
-                );
-                eprintln!("{message}");
-                if let Some(state) = handle.try_state::<HotkeyFailure>() {
-                    if let Ok(mut slot) = state.0.lock() {
+            let config = load_config(&handle);
+            if let Ok(mut slot) = runtime.configured.lock() {
+                *slot = config.hotkey.clone();
+            }
+            match register_shortcut(&handle, &config.hotkey) {
+                Ok(shortcut) => {
+                    if let Ok(mut slot) = runtime.current.lock() {
+                        *slot = Some(shortcut);
+                    }
+                }
+                Err(err) => {
+                    let message = format!(
+                        "全局热键 {} 注册失败，可能已被其他程序占用（{err}）。请点击右上角设置更换热键，或使用托盘图标打开。",
+                        config.hotkey
+                    );
+                    eprintln!("{message}");
+                    if let Ok(mut slot) = runtime.failure.lock() {
                         *slot = Some(message);
                     }
                 }
@@ -157,7 +330,7 @@ pub fn run() {
                         .ok_or("missing window icon")?
                         .clone(),
                 )
-                .tooltip(format!("FNote · {HOTKEY_LABEL} 唤出"))
+                .tooltip("FNote")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {

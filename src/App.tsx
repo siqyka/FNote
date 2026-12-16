@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  getHotkeyFailure,
+  getHotkeyState,
   hideMainWindow,
   loadNotes,
   onNewNote,
   saveNotes,
+  setHotkey,
 } from "./lib/storage";
 import type { Note } from "./types";
 import {
@@ -15,14 +16,60 @@ import {
   PinIcon,
   PlusIcon,
   SearchIcon,
+  SettingsIcon,
   TrashIcon,
   XIcon,
 } from "./icons";
 
-const HOTKEY = "Alt + Space";
-
 type Filter = "all" | "pinned";
 type SaveState = "idle" | "saving" | "saved" | "error";
+
+const MODIFIER_CODES = new Set([
+  "ControlLeft",
+  "ControlRight",
+  "AltLeft",
+  "AltRight",
+  "ShiftLeft",
+  "ShiftRight",
+  "MetaLeft",
+  "MetaRight",
+]);
+
+function formatHotkey(hotkey: string): string[] {
+  const names: Record<string, string> = {
+    control: "Ctrl",
+    ctrl: "Ctrl",
+    alt: "Alt",
+    shift: "Shift",
+    super: "Win",
+    cmd: "Win",
+    command: "Win",
+  };
+  return hotkey
+    .split("+")
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((key) => {
+      const lower = key.toLowerCase();
+      if (names[lower]) return names[lower];
+      if (/^key[a-z]$/i.test(key)) return key.slice(3).toUpperCase();
+      if (/^digit\d$/i.test(key)) return key.slice(5);
+      return key;
+    });
+}
+
+function shortcutFromEvent(event: KeyboardEvent): string | null {
+  if (MODIFIER_CODES.has(event.code)) return null;
+  if (event.code === "Escape" || event.code === "Tab") return null;
+  const parts: string[] = [];
+  if (event.ctrlKey) parts.push("Ctrl");
+  if (event.altKey) parts.push("Alt");
+  if (event.shiftKey) parts.push("Shift");
+  if (event.metaKey) parts.push("Win");
+  if (parts.length === 0) return null;
+  parts.push(event.code);
+  return parts.join("+");
+}
 
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
@@ -71,7 +118,10 @@ export default function App() {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [saveState, setSaveState] = useState<SaveState>("idle");
+  const [hotkey, setHotkeyValue] = useState("Alt+Space");
   const [hotkeyError, setHotkeyError] = useState<string | null>(null);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [recording, setRecording] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const titleRef = useRef<HTMLInputElement>(null);
@@ -84,16 +134,17 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [loadedNotes, hotkeyMessage] = await Promise.all([
+        const [loadedNotes, hotkeyInfo] = await Promise.all([
           loadNotes(),
-          getHotkeyFailure(),
+          getHotkeyState(),
         ]);
         if (cancelled) return;
         const sorted = sortNotes(loadedNotes);
         skipPersist.current = true;
         setNotes(sorted);
         setSelectedId(sorted[0]?.id ?? null);
-        setHotkeyError(hotkeyMessage ?? null);
+        setHotkeyValue(hotkeyInfo.hotkey);
+        setHotkeyError(hotkeyInfo.error);
         setSaveState("saved");
         setLoaded(true);
       } catch (err) {
@@ -212,9 +263,38 @@ export default function App() {
     void hideMainWindow();
   }, []);
 
+  const applyHotkey = useCallback(async (combo: string) => {
+    try {
+      const result = await setHotkey(combo);
+      setHotkeyValue(result.hotkey);
+      setHotkeyError(result.error);
+    } catch (err) {
+      setHotkeyError(String(err));
+    } finally {
+      setRecording(false);
+    }
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (recording) {
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setRecording(false);
+          return;
+        }
+        const combo = shortcutFromEvent(event);
+        if (!combo) return;
+        event.preventDefault();
+        event.stopPropagation();
+        void applyHotkey(combo);
+        return;
+      }
       if (event.key === "Escape") {
+        if (settingsOpen) {
+          setSettingsOpen(false);
+          return;
+        }
         if (confirmDelete) {
           setConfirmDelete(false);
           return;
@@ -239,7 +319,7 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDelete, query, createNote]);
+  }, [confirmDelete, query, createNote, recording, settingsOpen, applyHotkey]);
 
   return (
     <div className="shell">
@@ -251,11 +331,28 @@ export default function App() {
               <span>FNote</span>
             </div>
             <div className="titlebar-spacer" data-tauri-drag-region />
-            <div className="hotkey-hint" title={`${HOTKEY} 显示或隐藏窗口`}>
-              <span className="kbd">Alt</span>
-              <span className="kbd">Space</span>
+            <div
+              className="hotkey-hint"
+              title={`${formatHotkey(hotkey).join(" + ")} 显示或隐藏窗口`}
+            >
+              {formatHotkey(hotkey).map((key) => (
+                <span className="kbd" key={key}>
+                  {key}
+                </span>
+              ))}
               <span>显示 / 隐藏</span>
             </div>
+            <button
+              className={`win-btn${settingsOpen ? " active" : ""}`}
+              onClick={() => {
+                setSettingsOpen((open) => !open);
+                setRecording(false);
+              }}
+              title="设置"
+              aria-label="设置"
+            >
+              <SettingsIcon size={16} />
+            </button>
             <button
               className="win-btn"
               onClick={hide}
@@ -273,6 +370,58 @@ export default function App() {
               <XIcon size={16} />
             </button>
           </header>
+
+          {settingsOpen && (
+            <div className="settings-panel">
+              <div className="settings-head">
+                <span>设置</span>
+                <button
+                  className="icon-btn"
+                  onClick={() => {
+                    setSettingsOpen(false);
+                    setRecording(false);
+                  }}
+                  aria-label="关闭设置"
+                >
+                  <XIcon size={14} />
+                </button>
+              </div>
+              <div className="settings-row">
+                <div>
+                  <span className="settings-title">全局热键</span>
+                  <span className="settings-desc">显示 / 隐藏 FNote 的快捷键</span>
+                </div>
+                <div className="hotkey-current">
+                  {formatHotkey(hotkey).map((key) => (
+                    <span className="kbd" key={key}>
+                      {key}
+                    </span>
+                  ))}
+                </div>
+              </div>
+              {recording ? (
+                <div className="recording-box">
+                  按下新的组合键…
+                  <span>需包含 Ctrl / Alt / Shift / Win，按 Esc 取消</span>
+                </div>
+              ) : (
+                <button
+                  className="primary-btn"
+                  onClick={() => setRecording(true)}
+                >
+                  更改热键
+                </button>
+              )}
+              {hotkeyError && (
+                <div className="settings-error" role="alert">
+                  {hotkeyError}
+                </div>
+              )}
+              <p className="settings-tip">
+                若热键被其他程序占用，请先修改或关闭占用它的程序，再回到这里重新设置。
+              </p>
+            </div>
+          )}
 
           {hotkeyError && (
             <div className="banner" role="alert">
@@ -454,7 +603,7 @@ export default function App() {
                     </h3>
                     <p>
                       {notes.length === 0
-                        ? "按 Alt + Space 随时呼出 FNote，内容会自动保存在本机。"
+                        ? `按 ${formatHotkey(hotkey).join(" + ")} 随时呼出 FNote，内容会自动保存在本机。`
                         : "从左侧列表选择一条笔记，或新建一条。"}
                     </p>
                     {notes.length === 0 && (

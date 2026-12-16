@@ -1,0 +1,57 @@
+# FNote
+
+一个常驻托盘的 Windows 便签应用：按 `Alt + Space` 随时呼出或隐藏窗口，内容自动保存在本机。
+
+基于 [Tauri 2](https://tauri.app/) + React + TypeScript 构建，发布体积约几 MB，依赖系统自带的 WebView2。
+
+## 功能
+
+- **全局热键**：`Alt + Space` 切换显示 / 隐藏（窗口隐藏到托盘，不退出进程）
+- **托盘图标**：左键单击切换显示，右键菜单支持新建笔记、显示 / 隐藏、退出
+- **单实例**：重复启动只会唤出已有窗口
+- **笔记**：新建、编辑、删除（带二次确认）、置顶、实时搜索、全部 / 置顶筛选
+- **自动保存**：每次修改立即写入 `notes.json`，采用临时文件 + 原子替换，并保留上一版 `notes.json.bak`
+- **窗口**：无边框圆角、置顶悬浮、不占任务栏；`Esc` 隐藏（有搜索词时先清空搜索，再按一次隐藏）
+- **快捷键**：`Ctrl + N` 新建笔记，`Ctrl + F` 聚焦搜索
+- 浅色主题，浅紫 / 浅蓝渐变背景 + 卡片式布局，控件风格参考 [FlClash](https://github.com/concord-net/FlClash)
+
+## 数据位置
+
+`%APPDATA%\com.siqyka.fnote\notes.json`
+
+首次保存时会生成 `notes.json.bak` 作为上一版备份。
+
+## 开发
+
+本地开发需要 Node.js、Rust 工具链（`stable-x86_64-pc-windows-msvc`）以及 Visual Studio Build Tools 的 C++ 桌面开发工作负载。
+
+```bash
+npm install
+npm run tauri dev
+```
+
+只预览前端界面（Tauri API 退化为 localStorage）：
+
+```bash
+npm run dev
+```
+
+## 构建
+
+推送到 `main` 后由 GitHub Actions 在 `windows-latest` 上自动构建，无需本地安装 Rust / MSVC。构建完成后在仓库的 **Actions → 最新一次 build → Artifacts → FNote-windows-x64** 下载：
+
+- `fnote.exe`：便携版（目标机器需有 WebView2，Windows 11 自带）
+- `FNote_0.1.0_x64-setup.exe`：NSIS 安装包
+
+> 如果 GitHub 页面直接触发下载时提示被拦截，可改用 GitHub CLI：`gh run download -R siqyka/FNote`
+
+本地构建（已安装工具链时）：
+
+```bash
+npm run tauri build
+```
+
+## 已知说明
+
+- `Alt + Space` 与 PowerToys Run 等启动器的默认热键冲突；若注册失败，FNote 会在窗口顶部显示提示，此时仍可通过托盘图标打开。请关闭占用该热键的程序后重启 FNote。
+- 关闭 / 最小化按钮只是隐藏到托盘，真正退出请使用托盘右键菜单中的“退出 FNote”。

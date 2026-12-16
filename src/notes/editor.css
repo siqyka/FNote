@@ -1,0 +1,312 @@
+/* ---------- editor pane + notes list cards ---------- */
+
+.editor-pane {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  padding: 18px 20px 14px;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  box-shadow: 0 10px 30px -22px rgba(44, 38, 92, 0.35);
+  backdrop-filter: blur(14px);
+}
+
+.note-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.note-item {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  overflow: hidden;
+  padding: 10px 12px;
+  border: 1px solid transparent;
+  border-radius: 14px;
+  background: transparent;
+  text-align: left;
+  transition: background 0.15s, border-color 0.15s, box-shadow 0.15s;
+}
+
+.note-item:hover {
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.note-item.active {
+  border-color: rgba(108, 92, 231, 0.22);
+  background: #fff;
+  box-shadow: 0 8px 20px -14px rgba(67, 56, 202, 0.45);
+}
+
+.note-item-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.note-item-title > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pin-dot {
+  display: inline-flex;
+  flex: none;
+  color: var(--accent);
+}
+
+.note-item-snippet {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.note-item.active .note-item-meta {
+  color: var(--text-2);
+}
+
+.note-item-meta > span:first-child {
+  flex: none;
+}
+
+.note-category {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list-empty {
+  padding: 24px 8px;
+  color: var(--text-3);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* ---------- editor ---------- */
+
+.editor-head {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  gap: 8px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(15, 23, 42, 0.06);
+}
+
+.title-input {
+  flex: 1;
+  padding: 2px 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.2px;
+  line-height: 1.35;
+}
+
+.title-input::placeholder {
+  color: #b9b7c6;
+}
+
+.editor-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  padding-top: 4px;
+}
+
+.icon-btn {
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-3);
+  transition: background 0.15s, color 0.15s;
+}
+
+.icon-btn:hover {
+  background: rgba(15, 23, 42, 0.055);
+  color: var(--text-2);
+}
+
+.icon-btn.active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.icon-btn.danger:hover {
+  background: rgba(229, 72, 77, 0.08);
+  color: var(--danger);
+}
+
+.editor-body {
+  flex: 1;
+  min-height: 0;
+  padding: 14px 2px;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: #33313d;
+  font-size: 14px;
+  line-height: 1.8;
+  resize: none;
+}
+
+.editor-body::placeholder {
+  color: #b9b7c6;
+}
+
+.editor-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.confirm-delete {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.confirm-delete button {
+  padding: 4px 10px;
+  border: none;
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.06);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+.confirm-delete button.danger {
+  background: var(--danger);
+  color: #fff;
+}
+
+/* ---------- empty state ---------- */
+
+.empty {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  color: var(--text-3);
+  text-align: center;
+}
+
+.empty-badge {
+  display: grid;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: linear-gradient(
+    135deg,
+    rgba(122, 92, 255, 0.14),
+    rgba(79, 140, 255, 0.14)
+  );
+  color: var(--accent);
+}
+
+.empty h3 {
+  margin: 0;
+  color: var(--text);
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.empty p {
+  max-width: 230px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.empty .primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+  padding: 9px 16px;
+  border: none;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #7a5cff, #4f8cff);
+  color: #fff;
+  font-size: 12.5px;
+  box-shadow: 0 8px 16px -6px rgba(108, 92, 231, 0.5);
+}
+
+/* ---------- scrollbars ---------- */
+
+.note-list::-webkit-scrollbar,
+.editor-body::-webkit-scrollbar {
+  width: 8px;
+}
+
+.note-list::-webkit-scrollbar-thumb,
+.editor-body::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.14);
+  background-clip: content-box;
+}
+
+.note-list::-webkit-scrollbar-thumb:hover,
+.editor-body::-webkit-scrollbar-thumb:hover {
+  background: rgba(15, 23, 42, 0.24);
+  background-clip: content-box;
+}
+
+.note-list::-webkit-scrollbar-track,
+.editor-body::-webkit-scrollbar-track {
+  background: transparent;
+}

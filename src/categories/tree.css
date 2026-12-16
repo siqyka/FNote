@@ -1,0 +1,227 @@
+/* ---------- category tree ---------- */
+
+.tree {
+  position: relative;
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  margin: 0 -4px;
+  padding: 0 4px 6px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  outline: none;
+  user-select: none;
+}
+
+.tree-folder {
+  flex: none;
+  min-width: 0;
+}
+
+.tree-folder-head {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 6px;
+  border-radius: 9px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  cursor: default;
+  transition: background 0.15s;
+}
+
+.tree-folder-head:hover {
+  background: rgba(255, 255, 255, 0.6);
+}
+
+.tree-chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  color: var(--text-3);
+  transition: transform 0.15s;
+}
+
+.tree-chevron.open {
+  transform: rotate(90deg);
+}
+
+.tree-chevron.hidden {
+  visibility: hidden;
+}
+
+.tree-folder-icon {
+  display: inline-flex;
+  flex: none;
+  color: #d49b2a;
+}
+
+.tree-folder-icon.pinned {
+  color: var(--accent);
+}
+
+.tree-folder-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-folder-count {
+  flex: none;
+  color: var(--text-3);
+  font-size: 10.5px;
+}
+
+.tree-rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid rgba(108, 92, 231, 0.45);
+  border-radius: 7px;
+  outline: none;
+  background: #fff;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.tree-files {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding-left: 14px;
+}
+
+.tree-file {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  height: 27px;
+  padding: 0 8px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: default;
+  transition: background 0.15s;
+}
+
+.tree-file:hover {
+  background: rgba(255, 255, 255, 0.66);
+}
+
+.tree-file.active {
+  background: #fff;
+  color: var(--text);
+  box-shadow: 0 4px 12px -8px rgba(67, 56, 202, 0.45);
+}
+
+.tree-file.cut {
+  opacity: 0.5;
+}
+
+.tree-file.dragging,
+.tree-folder-head.dragging {
+  opacity: 0.45;
+}
+
+.tree-file-icon {
+  display: inline-flex;
+  flex: none;
+  color: var(--text-3);
+}
+
+.tree-file.active .tree-file-icon {
+  color: var(--accent);
+}
+
+.tree-file-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tree-file.drop-before::before,
+.tree-file.drop-after::after,
+.tree-folder-head.drop-before::before,
+.tree-folder-head.drop-after::after {
+  content: "";
+  position: absolute;
+  right: 2px;
+  left: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+
+.tree-file.drop-before::before,
+.tree-folder-head.drop-before::before {
+  top: -1px;
+}
+
+.tree-file.drop-after::after,
+.tree-folder-head.drop-after::after {
+  bottom: -1px;
+}
+
+.tree-folder-head.drop-inside {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ctx-menu {
+  position: fixed;
+  z-index: 100;
+  padding: 5px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 34px -14px rgba(15, 23, 42, 0.4);
+}
+
+.ctx-item {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 30px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.ctx-item:hover:not(:disabled) {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.ctx-item.danger {
+  color: var(--danger);
+}
+
+.ctx-item.danger:hover:not(:disabled) {
+  background: rgba(229, 72, 77, 0.08);
+  color: var(--danger);
+}
+
+.ctx-item:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

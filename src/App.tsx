@@ -1,46 +1,30 @@
+import "./base.css";
+import "./shell.css";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import CategoryTree from "./CategoryTree";
-import {
-  confirmQuit,
-  copyTextToClipboard,
-  frontendReady,
-  getDataDirInfo,
-  getHotkeyState,
-  getViewMode,
-  hideMainWindow,
-  loadCategories,
-  loadNotes,
-  noteTxtPath,
-  onNewNote,
-  pickDataDir,
-  saveCategories,
-  saveNotes,
-  setDataDir as setDataDirConfig,
-  setHotkey,
-  setViewMode as saveViewMode,
-} from "./lib/storage";
-import type {
-  Category,
-  DataDirInfo,
-  Note,
-  NoteClipboard,
-  NoteMoveTarget,
-  ViewMode,
-} from "./types";
+import { confirmQuit, frontendReady, hideMainWindow, onNewNote } from "./app/runtime-api";
+import CategoryTree from "./categories/CategoryTree";
+import { loadCategories, saveCategories } from "./categories/api";
+import type { Category, NoteClipboard, NoteMoveTarget } from "./categories/types";
+import { copyTextToClipboard } from "./clipboard/api";
 import {
   AlertIcon,
   Logo,
   MinusIcon,
-  NoteIcon,
-  PinIcon,
   PlusIcon,
   SearchIcon,
   SettingsIcon,
-  TrashIcon,
   XIcon,
 } from "./icons";
+import { loadNotes, noteTxtPath, saveNotes } from "./notes/api";
+import { NoteEditor } from "./notes/NoteEditor";
+import { NotesList } from "./notes/NotesList";
+import type { Note } from "./notes/types";
+import { getDataDirInfo, getHotkeyState, getViewMode, pickDataDir, setDataDir as setDataDirConfig, setHotkey, setViewMode as saveViewMode } from "./settings/api";
+import { formatHotkey, shortcutFromEvent } from "./settings/hotkey";
+import { SettingsPanel } from "./settings/SettingsPanel";
+import type { DataDirInfo, ViewMode } from "./settings/types";
 
 type Filter = "all" | "pinned";
 type SaveState = "idle" | "saving" | "saved" | "error";
@@ -67,53 +51,6 @@ const RESIZE_HANDLES: { dir: ResizeDir; className: string }[] = [
   { dir: "SouthWest", className: "resize-sw" },
 ];
 
-const MODIFIER_CODES = new Set([
-  "ControlLeft",
-  "ControlRight",
-  "AltLeft",
-  "AltRight",
-  "ShiftLeft",
-  "ShiftRight",
-  "MetaLeft",
-  "MetaRight",
-]);
-
-function formatHotkey(hotkey: string): string[] {
-  const names: Record<string, string> = {
-    control: "Ctrl",
-    ctrl: "Ctrl",
-    alt: "Alt",
-    shift: "Shift",
-    super: "Win",
-    cmd: "Win",
-    command: "Win",
-  };
-  return hotkey
-    .split("+")
-    .map((part) => part.trim())
-    .filter(Boolean)
-    .map((key) => {
-      const lower = key.toLowerCase();
-      if (names[lower]) return names[lower];
-      if (/^key[a-z]$/i.test(key)) return key.slice(3).toUpperCase();
-      if (/^digit\d$/i.test(key)) return key.slice(5);
-      return key;
-    });
-}
-
-function shortcutFromEvent(event: KeyboardEvent): string | null {
-  if (MODIFIER_CODES.has(event.code)) return null;
-  if (event.code === "Escape" || event.code === "Tab") return null;
-  const parts: string[] = [];
-  if (event.ctrlKey) parts.push("Ctrl");
-  if (event.altKey) parts.push("Alt");
-  if (event.shiftKey) parts.push("Shift");
-  if (event.metaKey) parts.push("Super");
-  if (parts.length === 0) return null;
-  parts.push(event.code);
-  return parts.join("+");
-}
-
 function newId(): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return crypto.randomUUID();
@@ -130,48 +67,6 @@ function sortNotes(list: Note[]): Note[] {
 
 function sortCategories(list: Category[]): Category[] {
   return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-}
-
-function formatTime(ts: number): string {
-  if (!ts) return "";
-  const d = new Date(ts);
-  const now = new Date();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (d.toDateString() === now.toDateString()) {
-    return `今天 ${hh}:${mm}`;
-  }
-  const yesterday = new Date(now);
-  yesterday.setDate(now.getDate() - 1);
-  if (d.toDateString() === yesterday.toDateString()) {
-    return `昨天 ${hh}:${mm}`;
-  }
-  if (d.getFullYear() === now.getFullYear()) {
-    return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
-  }
-  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
-}
-
-function truncateChars(text: string, max: number): string {
-  const chars = Array.from(text);
-  if (chars.length <= max) return text;
-  return `${chars.slice(0, max).join("")}...`;
-}
-
-function snippetOf(note: Note): string {
-  const firstLine =
-    note.body
-      .split(/\r?\n/)
-      .find((line) => line.trim().length > 0) ?? "";
-  const text = firstLine.replace(/\s+/g, " ").trim();
-  if (!text) return "（空笔记）";
-  return truncateChars(text, 15);
-}
-
-function titlePreview(note: Note): string {
-  const title = note.title.trim();
-  if (!title) return "无标题";
-  return truncateChars(title, 10);
 }
 
 export default function App() {
@@ -955,112 +850,26 @@ export default function App() {
           </header>
 
           {settingsOpen && (
-            <div className="settings-panel" ref={settingsRef}>
-              <div className="settings-head">
-                <span>设置</span>
-                <button
-                  className="icon-btn"
-                  onClick={() => {
-                    setSettingsOpen(false);
-                    setRecording(false);
-                  }}
-                  aria-label="关闭设置"
-                >
-                  <XIcon size={14} />
-                </button>
-              </div>
-              <div className="settings-row">
-                <div>
-                  <span className="settings-title">全局热键</span>
-                  <span className="settings-desc">显示 / 隐藏 FNote 的快捷键</span>
-                </div>
-                <div className="hotkey-current">
-                  {formatHotkey(hotkey).map((key) => (
-                    <span className="kbd" key={key}>
-                      {key}
-                    </span>
-                  ))}
-                </div>
-              </div>
-              {recording ? (
-                <div className="recording-box">
-                  按下新的组合键…
-                  <span>需包含 Ctrl / Alt / Shift / Win，按 Esc 取消</span>
-                </div>
-              ) : (
-                <button
-                  className="primary-btn"
-                  onClick={() => setRecording(true)}
-                >
-                  更改热键
-                </button>
-              )}
-              {hotkeyError && (
-                <div className="settings-error" role="alert">
-                  {hotkeyError}
-                </div>
-              )}
-              <p className="settings-tip">
-                若热键被其他程序占用，请先修改或关闭占用它的程序，再回到这里重新设置。
-              </p>
-              <div className="settings-divider" />
-              <div className="settings-row">
-                <div>
-                  <span className="settings-title">侧栏模式</span>
-                  <span className="settings-desc">左侧区域的展示方式</span>
-                </div>
-                <div className="view-mode-switch" role="tablist" aria-label="侧栏模式">
-                  <button
-                    className={viewMode === "list" ? "active" : ""}
-                    onClick={() => void changeViewMode("list")}
-                  >
-                    列表
-                  </button>
-                  <button
-                    className={viewMode === "category" ? "active" : ""}
-                    onClick={() => void changeViewMode("category")}
-                  >
-                    分类
-                  </button>
-                </div>
-              </div>
-              <div className="settings-divider" />
-              <div className="settings-row settings-row-data">
-                <div>
-                  <span className="settings-title">数据存放位置</span>
-                  <span className="settings-desc">笔记与备份所在的文件夹</span>
-                </div>
-                <button
-                  className="ghost-btn"
-                  onClick={() => void chooseDataDir()}
-                  disabled={dataDirBusy}
-                >
-                  {dataDirBusy ? "设置中…" : "更改…"}
-                </button>
-              </div>
-              <div className="data-path" title={dataDir}>
-                {dataDir || "读取中…"}
-              </div>
-              {!dataDirIsDefault && (
-                <button
-                  className="link-btn"
-                  onClick={() => void applyDataDir(null)}
-                  disabled={dataDirBusy}
-                >
-                  恢复默认位置
-                </button>
-              )}
-              {dataDirError && (
-                <div className="settings-error" role="alert">
-                  {dataDirError}
-                </div>
-              )}
-              {dataDirNotice && (
-                <p className="settings-tip" role="status">
-                  {dataDirNotice}
-                </p>
-              )}
-            </div>
+            <SettingsPanel
+              panelRef={settingsRef}
+              hotkey={hotkey}
+              hotkeyError={hotkeyError}
+              recording={recording}
+              viewMode={viewMode}
+              dataDir={dataDir}
+              dataDirIsDefault={dataDirIsDefault}
+              dataDirError={dataDirError}
+              dataDirNotice={dataDirNotice}
+              dataDirBusy={dataDirBusy}
+              onClose={() => {
+                setSettingsOpen(false);
+                setRecording(false);
+              }}
+              onStartRecording={() => setRecording(true)}
+              onChangeViewMode={(mode) => void changeViewMode(mode)}
+              onChooseDataDir={() => void chooseDataDir()}
+              onResetDataDir={() => void applyDataDir(null)}
+            />
           )}
 
           {hotkeyError && (
@@ -1149,43 +958,16 @@ export default function App() {
                       </button>
                     </div>
 
-                    <div className="note-list">
-                      {visibleNotes.map((note) => (
-                        <button
-                          key={note.id}
-                          className={`note-item${note.id === selectedId ? " active" : ""}`}
-                          onClick={() => {
-                            setSelectedId(note.id);
-                            setConfirmDelete(false);
-                          }}
-                        >
-                          <div className="note-item-title">
-                            {note.pinned && (
-                              <span className="pin-dot">
-                                <PinIcon size={11} />
-                              </span>
-                            )}
-                            <span>{titlePreview(note)}</span>
-                          </div>
-                          <div className="note-item-snippet">
-                            {snippetOf(note)}
-                          </div>
-                          <div className="note-item-meta">
-                            <span>{formatTime(note.updated_at)}</span>
-                            <span className="note-category">
-                              {categoryLabelOf(note)}
-                            </span>
-                          </div>
-                        </button>
-                      ))}
-                      {visibleNotes.length === 0 && (
-                        <div className="list-empty">
-                          {notes.length === 0
-                            ? "还没有笔记"
-                            : "没有找到匹配的笔记"}
-                        </div>
-                      )}
-                    </div>
+                    <NotesList
+                      visibleNotes={visibleNotes}
+                      notes={notes}
+                      selectedId={selectedId}
+                      categoryLabelOf={categoryLabelOf}
+                      onSelectNote={(id) => {
+                        setSelectedId(id);
+                        setConfirmDelete(false);
+                      }}
+                    />
                   </>
                 )}
 
@@ -1204,92 +986,18 @@ export default function App() {
                 </div>
               </aside>
 
-              <main className="editor-pane">
-                {selected ? (
-                  <>
-                    <div className="editor-head">
-                      <input
-                        ref={titleRef}
-                        className="title-input"
-                        value={selected.title}
-                        onChange={(event) =>
-                          updateSelected({ title: event.target.value })
-                        }
-                        placeholder="标题"
-                        spellCheck={false}
-                        maxLength={200}
-                      />
-                      <div className="editor-actions">
-                        <button
-                          className={`icon-btn${selected.pinned ? " active" : ""}`}
-                          onClick={() =>
-                            updateSelected({ pinned: !selected.pinned })
-                          }
-                          title={selected.pinned ? "取消置顶" : "置顶"}
-                          aria-label="置顶"
-                        >
-                          <PinIcon size={16} />
-                        </button>
-                        <button
-                          className="icon-btn danger"
-                          onClick={() => setConfirmDelete(true)}
-                          title="删除笔记"
-                          aria-label="删除笔记"
-                        >
-                          <TrashIcon size={16} />
-                        </button>
-                      </div>
-                    </div>
-
-                    <textarea
-                      className="editor-body"
-                      value={selected.body}
-                      onChange={(event) =>
-                        updateSelected({ body: event.target.value })
-                      }
-                      placeholder="写点什么…"
-                      spellCheck={false}
-                    />
-
-                    <div className="editor-foot">
-                      {confirmDelete ? (
-                        <div className="confirm-delete">
-                          <span>删除这条笔记？</span>
-                          <button className="danger" onClick={deleteSelected}>
-                            删除
-                          </button>
-                          <button onClick={() => setConfirmDelete(false)}>
-                            取消
-                          </button>
-                        </div>
-                      ) : (
-                        <span>更新于 {formatTime(selected.updated_at)}</span>
-                      )}
-                      <span>{selected.body.length} 字符</span>
-                    </div>
-                  </>
-                ) : (
-                  <div className="empty">
-                    <div className="empty-badge">
-                      <NoteIcon size={28} />
-                    </div>
-                    <h3>
-                      {notes.length === 0 ? "记下第一条想法" : "选择一条笔记"}
-                    </h3>
-                    <p>
-                      {notes.length === 0
-                        ? `按 ${formatHotkey(hotkey).join(" + ")} 随时呼出 FNote，内容会自动保存在本机。`
-                        : "从左侧列表选择一条笔记，或新建一条。"}
-                    </p>
-                    {notes.length === 0 && (
-                      <button className="primary" onClick={() => createNote()}>
-                        <PlusIcon size={14} />
-                        新建笔记
-                      </button>
-                    )}
-                  </div>
-                )}
-              </main>
+              <NoteEditor
+                selected={selected}
+                notes={notes}
+                hotkey={hotkey}
+                confirmDelete={confirmDelete}
+                titleRef={titleRef}
+                onUpdateSelected={updateSelected}
+                onRequestDelete={() => setConfirmDelete(true)}
+                onDeleteSelected={deleteSelected}
+                onCancelDelete={() => setConfirmDelete(false)}
+                onCreateNote={() => createNote()}
+              />
             </div>
           )}
         </div>

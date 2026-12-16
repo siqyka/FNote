@@ -1,3 +1,4 @@
+import "./tree.css";
 import {
   useEffect,
   useMemo,
@@ -5,49 +6,15 @@ import {
   useState,
   type PointerEvent as ReactPointerEvent,
 } from "react";
-import { createPortal } from "react-dom";
-import type {
-  Category,
-  Note,
-  NoteClipboard,
-  NoteMoveTarget,
-} from "./types";
-import { ChevronIcon, FolderIcon, NoteIcon, PinIcon } from "./icons";
-
-type Props = {
-  notes: Note[];
-  categories: Category[];
-  selectedId: string | null;
-  query: string;
-  clipboard: NoteClipboard | null;
-  onSelect: (id: string) => void;
-  onCreateNote: (categoryId: string | null) => void;
-  onCreateCategory: () => { id: string; name: string };
-  onRenameCategory: (id: string, name: string) => void;
-  onDeleteCategory: (id: string) => void;
-  onDeleteNote: (id: string) => void;
-  onCopyNote: (id: string) => void;
-  onCutNote: (id: string) => void;
-  onPasteToCategory: (categoryId: string | null) => void;
-  onCopyNotePath: (id: string) => void;
-  onCtxMenuOpenChange: (open: boolean) => void;
-  onMoveNote: (noteId: string, target: NoteMoveTarget) => void;
-  onReorderCategories: (
-    fromId: string,
-    toId: string,
-    position: "before" | "after",
-  ) => void;
-};
+import { ChevronIcon, FolderIcon, NoteIcon, PinIcon } from "../icons";
+import type { Note } from "../notes/types";
+import { TreeContextMenu, type MenuState } from "./TreeContextMenu";
+import type { CategoryTreeProps } from "./types";
 
 type DropTarget =
   | { kind: "file"; noteId: string; position: "before" | "after" }
   | { kind: "folder"; categoryId: string | null }
   | { kind: "category"; categoryId: string; position: "before" | "after" };
-
-type MenuState =
-  | { kind: "note"; noteId: string; x: number; y: number }
-  | { kind: "folder"; categoryId: string | null; x: number; y: number }
-  | { kind: "blank"; x: number; y: number };
 
 type DragState = {
   kind: "note" | "category";
@@ -57,15 +24,6 @@ type DragState = {
   active: boolean;
 };
 
-type MenuItem = {
-  label: string;
-  danger?: boolean;
-  disabled?: boolean;
-  action: () => void;
-};
-
-const MENU_WIDTH = 150;
-const MENU_ITEM_HEIGHT = 30;
 const PINNED_KEY = "__pinned__";
 
 export default function CategoryTree({
@@ -87,7 +45,7 @@ export default function CategoryTree({
   onCtxMenuOpenChange,
   onMoveNote,
   onReorderCategories,
-}: Props) {
+}: CategoryTreeProps) {
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [menu, setMenu] = useState<MenuState | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
@@ -466,84 +424,21 @@ export default function CategoryTree({
     });
   };
 
-  let menuItems: MenuItem[] = [];
-  if (menu?.kind === "note") {
-    const noteId = menu.noteId;
-    menuItems = [
-      {
-        label: "复制",
-        action: () => onCopyNote(noteId),
-      },
-      {
-        label: "剪切",
-        action: () => onCutNote(noteId),
-      },
-      {
-        label: "删除",
-        danger: true,
-        action: () => onDeleteNote(noteId),
-      },
-      {
-        label: "复制路径",
-        action: () => onCopyNotePath(noteId),
-      },
-    ];
-  } else if (menu?.kind === "folder") {
-    const categoryId = menu.categoryId;
-    menuItems = [{ label: "新建笔记", action: () => onCreateNote(categoryId) }];
-    if (categoryId !== null) {
-      menuItems.push({
-        label: "重命名",
-        action: () => {
-          const category = categories.find((item) => item.id === categoryId);
-          if (!category) return;
-          setRenamingId(category.id);
-          setRenameValue(category.name);
-        },
-      });
-    }
-    menuItems.push({
-      label: "粘贴",
-      disabled: !clipboard,
-      action: () => onPasteToCategory(categoryId),
-    });
-    if (categoryId !== null) {
-      menuItems.push({
-        label: "删除",
-        danger: true,
-        action: () => onDeleteCategory(categoryId),
-      });
-    }
-  } else if (menu?.kind === "blank") {
-    menuItems = [
-      {
-        label: "新建笔记",
-        action: () => {
-          onCreateNote(null);
-          scrollToEnd();
-        },
-      },
-      {
-        label: "新建分类",
-        action: () => {
-          const created = onCreateCategory();
-          setRenamingId(created.id);
-          setRenameValue(created.name);
-          scrollToEnd();
-        },
-      },
-    ];
-  }
+  const beginRename = (category: { id: string; name: string }) => {
+    setRenamingId(category.id);
+    setRenameValue(category.name);
+  };
 
-  const menuHeight = menuItems.length * MENU_ITEM_HEIGHT + 12;
-  const menuLeft =
-    menu === null
-      ? 0
-      : Math.min(menu.x, Math.max(8, window.innerWidth - MENU_WIDTH - 8));
-  const menuTop =
-    menu === null
-      ? 0
-      : Math.min(menu.y, Math.max(8, window.innerHeight - menuHeight - 8));
+  const expandCategory = (categoryId: string | null) => {
+    setCollapsed((prev) => {
+      if (categoryId === null || !prev.has(categoryId)) {
+        return prev;
+      }
+      const next = new Set(prev);
+      next.delete(categoryId);
+      return next;
+    });
+  };
 
   return (
     <div
@@ -561,46 +456,23 @@ export default function CategoryTree({
       )}
       {renderFolder("uncategorized", null, "未分类")}
       {menu &&
-        createPortal(
-          <div
-            className="ctx-menu"
-            style={{ left: menuLeft, top: menuTop, width: MENU_WIDTH }}
-            onPointerDown={(event) => event.stopPropagation()}
-            onContextMenu={(event) => {
-              event.preventDefault();
-              event.stopPropagation();
-            }}
-          >
-            {menuItems.map((item) => (
-              <button
-                key={item.label}
-                className={`ctx-item${item.danger ? " danger" : ""}`}
-                disabled={item.disabled}
-                onClick={() => {
-                  setMenu(null);
-                  if (item.disabled) return;
-                  item.action();
-                  if (menu.kind === "folder") {
-                    setCollapsed((prev) => {
-                      if (
-                        menu.categoryId === null ||
-                        !prev.has(menu.categoryId)
-                      ) {
-                        return prev;
-                      }
-                      const next = new Set(prev);
-                      next.delete(menu.categoryId);
-                      return next;
-                    });
-                  }
-                }}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>,
-          document.body,
-        )}
+        <TreeContextMenu
+          menu={menu}
+          categories={categories}
+          clipboard={clipboard}
+          onCopyNote={onCopyNote}
+          onCutNote={onCutNote}
+          onDeleteNote={onDeleteNote}
+          onCopyNotePath={onCopyNotePath}
+          onCreateNote={onCreateNote}
+          onCreateCategory={onCreateCategory}
+          onBeginRename={beginRename}
+          onPasteToCategory={onPasteToCategory}
+          onDeleteCategory={onDeleteCategory}
+          onScrollToEnd={scrollToEnd}
+          onDismiss={() => setMenu(null)}
+          onExpandFolder={expandCategory}
+        />}
     </div>
   );
 }

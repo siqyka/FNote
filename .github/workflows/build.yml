@@ -42,6 +42,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Lint
+        run: npm run lint
+
       - name: Verify Cargo.lock is in sync
         run: cargo metadata --locked --manifest-path src-tauri/Cargo.toml --format-version 1 | Out-Null
 

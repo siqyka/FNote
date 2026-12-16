@@ -25,6 +25,7 @@ type DragState = {
 };
 
 const PINNED_KEY = "__pinned__";
+const UNCATEGORIZED_KEY = "__uncategorized__";
 
 export default function CategoryTree({
   notes,
@@ -316,9 +317,9 @@ export default function CategoryTree({
     const collapseKey = isPinned
       ? PINNED_KEY
       : isUncategorized
-        ? null
-        : categoryId;
-    const collapsedNow = collapseKey !== null && collapsed.has(collapseKey);
+        ? UNCATEGORIZED_KEY
+        : (categoryId ?? UNCATEGORIZED_KEY);
+    const collapsedNow = collapsed.has(collapseKey);
     const folderNotes = isPinned
       ? notes
           .filter((note) => note.pinned && matchesQuery(note))
@@ -358,7 +359,7 @@ export default function CategoryTree({
             }
           }}
           onClick={() => {
-            if (suppressClickRef.current || collapseKey === null) return;
+            if (suppressClickRef.current) return;
             toggleCollapse(collapseKey);
           }}
           onContextMenu={(event) => {
@@ -374,7 +375,7 @@ export default function CategoryTree({
           }}
         >
           <span
-            className={`tree-chevron${collapsedNow ? "" : " open"}${collapseKey === null ? " hidden" : ""}`}
+            className={`tree-chevron${collapsedNow ? "" : " open"}`}
           >
             <ChevronIcon size={11} />
           </span>
@@ -430,12 +431,13 @@ export default function CategoryTree({
   };
 
   const expandCategory = (categoryId: string | null) => {
+    const key = categoryId ?? UNCATEGORIZED_KEY;
     setCollapsed((prev) => {
-      if (categoryId === null || !prev.has(categoryId)) {
+      if (!prev.has(key)) {
         return prev;
       }
       const next = new Set(prev);
-      next.delete(categoryId);
+      next.delete(key);
       return next;
     });
   };

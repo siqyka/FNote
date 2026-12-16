@@ -154,6 +154,22 @@ export function useAppWindow({
       document.removeEventListener("pointerdown", onPointerDown, true);
   }, [settingsOpen]);
 
+  useEffect(() => {
+    const onContextMenu = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Element)) {
+        event.preventDefault();
+        return;
+      }
+      if (target.closest(".tree")) return;
+      if (target.closest("textarea.editor-body, input.title-input")) return;
+      event.preventDefault();
+    };
+    document.addEventListener("contextmenu", onContextMenu, true);
+    return () =>
+      document.removeEventListener("contextmenu", onContextMenu, true);
+  }, []);
+
   return {
     settingsOpen,
     setSettingsOpen,

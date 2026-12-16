@@ -15,7 +15,7 @@ use crate::config::{
 };
 use crate::datadir::{
     __cmd__data_dir_info, __cmd__set_data_dir, __tauri_command_name_data_dir_info,
-    __tauri_command_name_set_data_dir, data_dir_info, migrate_legacy_data, set_data_dir,
+    __tauri_command_name_set_data_dir, data_dir_info, set_data_dir,
 };
 use crate::hotkey::{
     __cmd__hotkey_state, __cmd__set_hotkey, __tauri_command_name_hotkey_state,
@@ -128,7 +128,6 @@ pub fn run() {
                 false,
             )));
 
-            migrate_legacy_data(&handle);
             let config = load_config(&handle);
             if let Ok(mut slot) = runtime.configured.lock() {
                 *slot = config.hotkey.clone();

@@ -2,7 +2,7 @@
 name = "fnote"
 version = "0.1.0"
 description = "A tiny hotkey-triggered notes app for Windows"
-authors = ["siqyka"]
+authors = ["fnote"]
 edition = "2024"
 
 [lib]

@@ -91,7 +91,7 @@ pub(crate) fn note_txt_file(dir: &Path, id: &str) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{id}.txt")))
 }
 
-fn write_text_file(path: &Path, content: &str, backup: bool) -> Result<(), String> {
+fn write_text_file(path: &Path, content: &str) -> Result<(), String> {
     let dir = path
         .parent()
         .ok_or_else(|| "无效的笔记正文路径".to_string())?;
@@ -100,9 +100,6 @@ fn write_text_file(path: &Path, content: &str, backup: bool) -> Result<(), Strin
         .file_name()
         .and_then(|name| name.to_str())
         .ok_or_else(|| "无效的笔记正文文件名".to_string())?;
-    if backup && path.exists() {
-        let _ = fs::copy(path, dir.join(format!("{file_name}.bak")));
-    }
     let tmp = dir.join(format!("{file_name}.tmp"));
     fs::write(&tmp, content.as_bytes()).map_err(|err| format!("写入笔记正文失败: {err}"))?;
     fs::rename(&tmp, path).map_err(|err| format!("替换笔记正文失败: {err}"))?;
@@ -172,7 +169,7 @@ pub(crate) fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
             });
         } else if !note.body.is_empty() {
             // One-time migration from the old single-file (notes.json body) format.
-            write_text_file(&txt, &note.body, false)?;
+            write_text_file(&txt, &note.body)?;
         }
         cache.insert(note.id.clone(), note.body.clone());
         notes.push(note);
@@ -181,7 +178,27 @@ pub(crate) fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
         *slot = Some(cache);
     }
     warn_orphan_txt_files(&dir, &seen_ids);
+    cleanup_legacy_txt_backups(&dir);
     Ok(notes)
+}
+
+fn cleanup_legacy_txt_backups(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_legacy_backup = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".txt.bak"));
+        if !is_legacy_backup || !path.is_file() {
+            continue;
+        }
+        if let Err(err) = fs::remove_file(&path) {
+            eprintln!("清理旧版笔记正文备份失败 ({}): {err}", path.display());
+        }
+    }
 }
 
 fn warn_orphan_txt_files(dir: &Path, known_ids: &HashSet<String>) {
@@ -247,7 +264,7 @@ pub(crate) fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String>
             .unwrap_or(false)
             && txt.exists();
         if !unchanged {
-            if let Err(err) = write_text_file(&txt, &note.body, txt.exists()) {
+            if let Err(err) = write_text_file(&txt, &note.body) {
                 return Err(format!("保存笔记正文失败 ({}): {err}", note.id));
             }
             cache.insert(note.id.clone(), note.body.clone());

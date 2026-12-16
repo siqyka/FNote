@@ -248,6 +248,18 @@ export async function onNewNote(callback: () => void): Promise<() => void> {
   return listen("new-note", callback);
 }
 
+export async function frontendReady(): Promise<void> {
+  if (!isTauriRuntime) return;
+  await invoke<void>("frontend_ready");
+}
+
+export async function noteTxtPath(id: string): Promise<string> {
+  if (!isTauriRuntime) {
+    throw new Error("仅桌面版支持复制笔记文件路径");
+  }
+  return invoke<string>("note_txt_path", { id });
+}
+
 export async function confirmQuit(): Promise<void> {
   await invoke<void>("confirm_quit");
 }

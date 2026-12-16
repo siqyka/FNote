@@ -30,6 +30,7 @@ type Props = {
   onCutNote: (id: string) => void;
   onPasteToCategory: (categoryId: string | null) => void;
   onCopyNotePath: (id: string) => void;
+  onCtxMenuOpenChange: (open: boolean) => void;
   onMoveNote: (noteId: string, target: NoteMoveTarget) => void;
   onReorderCategories: (
     fromId: string,
@@ -83,6 +84,7 @@ export default function CategoryTree({
   onCutNote,
   onPasteToCategory,
   onCopyNotePath,
+  onCtxMenuOpenChange,
   onMoveNote,
   onReorderCategories,
 }: Props) {
@@ -98,6 +100,7 @@ export default function CategoryTree({
 
   const treeRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const dragCleanupRef = useRef<(() => void) | null>(null);
   const dropRef = useRef<DropTarget | null>(null);
   const suppressClickRef = useRef(false);
 
@@ -142,6 +145,24 @@ export default function CategoryTree({
     };
   }, [menu]);
 
+  useEffect(() => {
+    onCtxMenuOpenChange(menu !== null);
+  }, [menu, onCtxMenuOpenChange]);
+
+  useEffect(
+    () => () => {
+      onCtxMenuOpenChange(false);
+    },
+    [onCtxMenuOpenChange],
+  );
+
+  useEffect(
+    () => () => {
+      dragCleanupRef.current?.();
+    },
+    [],
+  );
+
   const toggleCollapse = (categoryId: string) => {
     setCollapsed((prev) => {
       const next = new Set(prev);
@@ -185,6 +206,8 @@ export default function CategoryTree({
     if (event.button !== 0) return;
     const origin = event.target as HTMLElement;
     if (origin.closest("button, input, textarea")) return;
+
+    dragCleanupRef.current?.();
 
     dragRef.current = {
       kind,
@@ -252,16 +275,21 @@ export default function CategoryTree({
       setDropTarget(next);
     };
 
-    const onUp = () => {
+    const cleanup = () => {
       window.removeEventListener("pointermove", onMove);
       window.removeEventListener("pointerup", onUp);
-      window.removeEventListener("pointercancel", onUp);
-      const state = dragRef.current;
-      const target = dropRef.current;
+      window.removeEventListener("pointercancel", onCancel);
+      dragCleanupRef.current = null;
       dragRef.current = null;
       dropRef.current = null;
       setDropTarget(null);
       setDragVisual(null);
+    };
+
+    const onUp = () => {
+      const state = dragRef.current;
+      const target = dropRef.current;
+      cleanup();
       if (state?.active) {
         suppressClickRef.current = true;
         window.setTimeout(() => {
@@ -271,9 +299,14 @@ export default function CategoryTree({
       }
     };
 
+    const onCancel = () => {
+      cleanup();
+    };
+
+    dragCleanupRef.current = cleanup;
     window.addEventListener("pointermove", onMove);
     window.addEventListener("pointerup", onUp);
-    window.addEventListener("pointercancel", onUp);
+    window.addEventListener("pointercancel", onCancel);
   };
 
   const renderFile = (note: Note, interactive = true) => {
@@ -402,6 +435,7 @@ export default function CategoryTree({
               onPointerDown={(event) => event.stopPropagation()}
               onClick={(event) => event.stopPropagation()}
               onKeyDown={(event) => {
+                if (event.nativeEvent.isComposing) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   finishRename();

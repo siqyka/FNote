@@ -8,7 +8,7 @@
     "core:window:allow-start-dragging",
     "core:window:allow-start-resize-dragging",
     "core:event:default",
-    "dialog:default",
+    "dialog:allow-open",
     "clipboard-manager:allow-write-text"
   ]
 }

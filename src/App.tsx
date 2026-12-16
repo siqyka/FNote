@@ -5,12 +5,14 @@ import CategoryTree from "./CategoryTree";
 import {
   confirmQuit,
   copyTextToClipboard,
+  frontendReady,
   getDataDirInfo,
   getHotkeyState,
   getViewMode,
   hideMainWindow,
   loadCategories,
   loadNotes,
+  noteTxtPath,
   onNewNote,
   pickDataDir,
   saveCategories,
@@ -205,6 +207,9 @@ export default function App() {
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const categoriesChain = useRef<Promise<void>>(Promise.resolve());
   const pendingSaves = useRef(0);
+  const viewModeRequestRef = useRef(0);
+  const confirmedViewModeRef = useRef<ViewMode>("list");
+  const ctxMenuOpenRef = useRef(false);
   const retryRef = useRef<{
     timer: number | null;
     count: number;
@@ -236,8 +241,12 @@ export default function App() {
         setDataDir(dirInfo.dir);
         setDataDirIsDefault(dirInfo.is_default);
         setViewModeState(mode);
+        confirmedViewModeRef.current = mode;
         setSaveState("saved");
         setLoaded(true);
+        void frontendReady().catch((err) => {
+          console.error("frontend_ready failed", err);
+        });
       } catch (err) {
         if (cancelled) return;
         setLoadError(String(err));
@@ -479,6 +488,10 @@ export default function App() {
     void hideMainWindow();
   }, []);
 
+  const handleCtxMenuOpenChange = useCallback((open: boolean) => {
+    ctxMenuOpenRef.current = open;
+  }, []);
+
   const applyHotkey = useCallback(async (combo: string) => {
     try {
       const result = await setHotkey(combo);
@@ -558,12 +571,17 @@ export default function App() {
   }, [applyDataDir, dataDir]);
 
   const changeViewMode = useCallback(async (next: ViewMode) => {
+    const requestId = ++viewModeRequestRef.current;
     setViewModeState(next);
     try {
       const saved = await saveViewMode(next);
+      if (requestId !== viewModeRequestRef.current) return;
+      confirmedViewModeRef.current = saved;
       setViewModeState(saved);
     } catch (err) {
       console.error("set_view_mode failed", err);
+      if (requestId !== viewModeRequestRef.current) return;
+      setViewModeState(confirmedViewModeRef.current);
       setToast("保存侧栏模式失败");
     }
   }, []);
@@ -688,13 +706,16 @@ export default function App() {
 
   const copyNotePath = useCallback(
     async (id: string) => {
-      const note = notes.find((item) => item.id === id);
-      if (!note) return;
-      const path = `${categoryLabelOf(note)}/${note.title.trim() || "无标题"}`;
-      const ok = await copyTextToClipboard(path);
-      setToast(ok ? `已复制路径：${path}` : "复制路径失败");
+      try {
+        const path = await noteTxtPath(id);
+        const ok = await copyTextToClipboard(path);
+        setToast(ok ? `已复制路径：${path}` : "复制路径失败");
+      } catch (err) {
+        console.error("note_txt_path failed", err);
+        setToast("复制路径失败");
+      }
     },
-    [notes, categoryLabelOf],
+    [],
   );
 
   const requestDeleteNote = useCallback((id: string) => {
@@ -787,6 +808,8 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (!loaded) return;
+      if (event.isComposing) return;
       if (dataDirBusy) return;
       if (event.repeat) return;
       if (recording) {
@@ -803,7 +826,7 @@ export default function App() {
         return;
       }
       if (event.key === "Escape") {
-        if (document.querySelector(".ctx-menu")) return;
+        if (ctxMenuOpenRef.current) return;
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -840,6 +863,7 @@ export default function App() {
     recording,
     settingsOpen,
     applyHotkey,
+    loaded,
   ]);
 
   useEffect(() => {
@@ -856,6 +880,14 @@ export default function App() {
     return () =>
       document.removeEventListener("pointerdown", onPointerDown, true);
   }, [settingsOpen]);
+
+  if (!loaded) {
+    return (
+      <div className="dir-switch-overlay" role="status" aria-live="polite">
+        加载中…
+      </div>
+    );
+  }
 
   return (
     <div className="shell">
@@ -1096,6 +1128,7 @@ export default function App() {
                     onCutNote={cutNoteToClipboard}
                     onPasteToCategory={pasteToCategory}
                     onCopyNotePath={(id) => void copyNotePath(id)}
+                    onCtxMenuOpenChange={handleCtxMenuOpenChange}
                     onMoveNote={moveNote}
                     onReorderCategories={reorderCategories}
                   />

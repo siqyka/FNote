@@ -110,6 +110,8 @@ struct DataDirInfo {
     notice: Option<String>,
 }
 
+struct PendingNewNote(std::sync::atomic::AtomicBool);
+
 /// Serializes note file access and data-directory switches.
 static NOTES_LOCK: Mutex<()> = Mutex::new(());
 /// Last known note bodies, used to skip rewriting unchanged TXT files.
@@ -176,7 +178,10 @@ fn migrate_legacy_data(app: &AppHandle) {
     if old_dir == new_dir || !old_dir.exists() {
         return;
     }
-    let _ = fs::create_dir_all(&new_dir);
+    if let Err(err) = fs::create_dir_all(&new_dir) {
+        eprintln!("迁移旧数据失败，无法创建 {}: {err}", new_dir.display());
+        return;
+    }
     for name in [
         "notes.json",
         "notes.json.bak",
@@ -187,13 +192,52 @@ fn migrate_legacy_data(app: &AppHandle) {
         let from = old_dir.join(name);
         let to = new_dir.join(name);
         if from.exists() && !to.exists() {
-            let _ = fs::copy(&from, &to);
+            if let Err(err) = fs::copy(&from, &to) {
+                eprintln!("迁移 {} 失败: {err}", from.display());
+            }
         }
     }
     let old_notes = old_dir.join("notes");
     let new_notes = new_dir.join("notes");
-    if old_notes.exists() && !new_notes.exists() {
-        let _ = copy_dir_files(&old_notes, &new_notes, false);
+    if old_notes.exists() {
+        copy_missing_files(&old_notes, &new_notes);
+    }
+}
+
+fn copy_missing_files(from: &Path, to: &Path) {
+    if let Err(err) = fs::create_dir_all(to) {
+        eprintln!("迁移旧数据失败，无法创建 {}: {err}", to.display());
+        return;
+    }
+    let entries = match fs::read_dir(from) {
+        Ok(entries) => entries,
+        Err(err) => {
+            eprintln!("迁移旧数据失败，无法读取 {}: {err}", from.display());
+            return;
+        }
+    };
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(err) => {
+                eprintln!(
+                    "迁移旧数据失败，无法读取 {} 的目录项: {err}",
+                    from.display()
+                );
+                continue;
+            }
+        };
+        let source = entry.path();
+        if !source.is_file() {
+            continue;
+        }
+        let target = to.join(entry.file_name());
+        if target.exists() {
+            continue;
+        }
+        if let Err(err) = fs::copy(&source, &target) {
+            eprintln!("迁移 {} 失败: {err}", source.display());
+        }
     }
 }
 
@@ -222,12 +266,32 @@ fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
 }
 
 fn load_config(app: &AppHandle) -> AppConfig {
-    config_file(app)
-        .ok()
-        .filter(|path| path.exists())
-        .and_then(|path| fs::read_to_string(path).ok())
-        .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).ok())
-        .unwrap_or_default()
+    let Ok(path) = config_file(app) else {
+        return AppConfig::default();
+    };
+    if !path.exists() {
+        return AppConfig::default();
+    }
+    let parsed = fs::read_to_string(&path)
+        .map_err(|err| err.to_string())
+        .and_then(|raw| serde_json::from_str::<AppConfig>(&raw).map_err(|err| err.to_string()));
+    match parsed {
+        Ok(config) => config,
+        Err(err) => {
+            let backup = path.with_file_name("config.json.corrupt");
+            match fs::rename(&path, &backup) {
+                Ok(()) => eprintln!(
+                    "警告：配置文件损坏（{err}），已备份为 {}，按默认配置启动",
+                    backup.display()
+                ),
+                Err(rename_err) => eprintln!(
+                    "警告：配置文件损坏（{err}），备份为 {} 失败（{rename_err}），按默认配置启动",
+                    backup.display()
+                ),
+            }
+            AppConfig::default()
+        }
+    }
 }
 
 fn save_config(app: &AppHandle, config: &AppConfig) -> Result<(), String> {
@@ -264,15 +328,31 @@ fn current_hotkey_state(runtime: &HotkeyRuntime) -> HotkeyState {
     }
 }
 
-fn note_txt_path(dir: &Path, id: &str) -> Result<PathBuf, String> {
+fn note_txt_file(dir: &Path, id: &str) -> Result<PathBuf, String> {
+    fn is_reserved_windows_name(id: &str) -> bool {
+        let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || (stem.len() == 4
+                && (stem.starts_with("COM") || stem.starts_with("LPT"))
+                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
+    }
     if id.is_empty()
+        || id.chars().count() > 100
         || !id
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
+        || is_reserved_windows_name(id)
     {
         return Err(format!("无效的笔记 ID: {id}"));
     }
     Ok(dir.join(format!("{id}.txt")))
+}
+
+fn paths_refer_to_same_dir(a: &Path, b: &Path) -> bool {
+    match (fs::canonicalize(a), fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
 }
 
 fn write_text_file(path: &Path, content: &str, backup: bool) -> Result<(), String> {
@@ -345,26 +425,69 @@ fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
         .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
     let path = notes_file(&app)?;
     let dir = notes_dir(&app)?;
-    let mut notes = read_metadata_notes(&path)?;
-    if !notes.is_empty() {
+    let metadata = read_metadata_notes(&path)?;
+    if !metadata.is_empty() {
         fs::create_dir_all(&dir).map_err(|err| format!("创建笔记正文目录失败: {err}"))?;
     }
+    let mut notes = Vec::new();
     let mut cache = HashMap::new();
-    for note in notes.iter_mut() {
-        let txt = note_txt_path(&dir, &note.id)?;
+    let mut seen_ids = HashSet::new();
+    for mut note in metadata {
+        let txt = match note_txt_file(&dir, &note.id) {
+            Ok(txt) => txt,
+            Err(err) => {
+                eprintln!("跳过无效笔记 ID: {err}");
+                continue;
+            }
+        };
+        if !seen_ids.insert(note.id.to_ascii_lowercase()) {
+            eprintln!(
+                "发现重复的笔记 ID（不区分大小写），已保留首条并忽略: {}",
+                note.id
+            );
+            continue;
+        }
         if txt.exists() {
-            note.body = fs::read_to_string(&txt)
-                .map_err(|err| format!("读取笔记正文失败 ({}): {err}", note.id))?;
-        } else {
+            note.body = fs::read_to_string(&txt).unwrap_or_else(|err| {
+                eprintln!("读取笔记正文失败 ({}): {err}", note.id);
+                String::new()
+            });
+        } else if !note.body.is_empty() {
             // One-time migration from the old single-file (notes.json body) format.
             write_text_file(&txt, &note.body, false)?;
         }
         cache.insert(note.id.clone(), note.body.clone());
+        notes.push(note);
     }
     if let Ok(mut slot) = BODY_CACHE.lock() {
         *slot = Some(cache);
     }
+    warn_orphan_txt_files(&dir, &seen_ids);
     Ok(notes)
+}
+
+fn warn_orphan_txt_files(dir: &Path, known_ids: &HashSet<String>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let is_txt = path.extension().and_then(|ext| ext.to_str()) == Some("txt");
+        if !is_txt || !path.is_file() {
+            continue;
+        }
+        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+            continue;
+        };
+        if !known_ids.contains(&stem.to_ascii_lowercase()) {
+            eprintln!(
+                "警告：发现没有对应笔记元数据的 TXT 文件: {}",
+                path.file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            );
+        }
+    }
 }
 
 #[tauri::command]
@@ -384,7 +507,7 @@ fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String> {
         let existing = read_metadata_notes(&path).unwrap_or_default();
         let mut map = HashMap::new();
         for note in existing {
-            if let Ok(txt) = note_txt_path(&dir, &note.id) {
+            if let Ok(txt) = note_txt_file(&dir, &note.id) {
                 let body = if txt.exists() {
                     fs::read_to_string(&txt).unwrap_or(note.body)
                 } else {
@@ -399,14 +522,16 @@ fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String> {
         .as_mut()
         .ok_or_else(|| "笔记缓存不可用".to_string())?;
     for note in &notes {
-        let txt = note_txt_path(&dir, &note.id)?;
+        let txt = note_txt_file(&dir, &note.id)?;
         let unchanged = cache
             .get(&note.id)
             .map(|previous| previous == &note.body)
             .unwrap_or(false)
             && txt.exists();
         if !unchanged {
-            write_text_file(&txt, &note.body, txt.exists())?;
+            if let Err(err) = write_text_file(&txt, &note.body, txt.exists()) {
+                return Err(format!("保存笔记正文失败 ({}): {err}", note.id));
+            }
             cache.insert(note.id.clone(), note.body.clone());
         }
     }
@@ -420,9 +545,14 @@ fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String> {
         .collect();
     for id in stale_ids {
         cache.remove(&id);
-        if let Ok(txt) = note_txt_path(&dir, &id) {
-            let _ = fs::remove_file(&txt);
-            let _ = fs::remove_file(dir.join(format!("{id}.txt.bak")));
+        if let Ok(txt) = note_txt_file(&dir, &id) {
+            for stale in [txt, dir.join(format!("{id}.txt.bak"))] {
+                if let Err(err) = fs::remove_file(&stale) {
+                    if err.kind() != std::io::ErrorKind::NotFound {
+                        eprintln!("清理已删除笔记的正文文件失败 ({}): {err}", stale.display());
+                    }
+                }
+            }
         }
     }
 
@@ -497,6 +627,21 @@ fn confirm_quit(app: AppHandle) {
 }
 
 #[tauri::command]
+fn frontend_ready(app: AppHandle, state: State<'_, PendingNewNote>) -> Result<(), String> {
+    if state.0.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        app.emit("new-note", ()).map_err(|err| err.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn note_txt_path(app: AppHandle, id: String) -> Result<String, String> {
+    let dir = notes_dir(&app)?;
+    let path = note_txt_file(&dir, &id)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+#[tauri::command]
 fn hotkey_state(state: State<'_, HotkeyRuntime>) -> HotkeyState {
     current_hotkey_state(&state)
 }
@@ -541,7 +686,7 @@ fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, Str
     }
     if target == current_dir {
         return Ok(DataDirInfo {
-            is_default: target == default_dir,
+            is_default: paths_refer_to_same_dir(&target, &default_dir),
             dir: target.to_string_lossy().to_string(),
             notice: None,
         });
@@ -590,7 +735,7 @@ fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, Str
     }
 
     let mut config = load_config(&app);
-    let is_default = target == default_dir;
+    let is_default = paths_refer_to_same_dir(&target, &default_dir);
     config.data_dir = if is_default {
         None
     } else {
@@ -652,23 +797,62 @@ fn set_hotkey(
                 error: None,
             })
         }
+        Err(err) => Err(record_hotkey_failure(
+            &app,
+            &state,
+            previous,
+            previous_configured,
+            err,
+        )),
+    }
+}
+
+fn restore_previous_hotkey(
+    app: &AppHandle,
+    state: &HotkeyRuntime,
+    previous: Option<Shortcut>,
+) -> bool {
+    let Some(prev) = previous else {
+        return true;
+    };
+    match app.global_shortcut().register(prev) {
+        Ok(()) => {
+            if let Ok(mut slot) = state.current.lock() {
+                *slot = Some(prev);
+            }
+            true
+        }
         Err(err) => {
-            if let Some(prev) = previous {
-                let _ = app.global_shortcut().register(prev);
-                if let Ok(mut slot) = state.current.lock() {
-                    *slot = Some(prev);
-                }
+            if let Ok(mut slot) = state.current.lock() {
+                *slot = None;
             }
-            if let Ok(mut slot) = state.configured.lock() {
-                *slot = previous_configured;
-            }
-            let message = format!("注册热键失败：可能已被其他程序占用（{err}）");
-            if let Ok(mut slot) = state.failure.lock() {
-                *slot = Some(message.clone());
-            }
-            Err(message)
+            eprintln!("原热键恢复失败（{err}），请重新设置");
+            false
         }
     }
+}
+
+fn record_hotkey_failure(
+    app: &AppHandle,
+    state: &HotkeyRuntime,
+    previous: Option<Shortcut>,
+    previous_configured: String,
+    err: String,
+) -> String {
+    let restored = restore_previous_hotkey(app, state, previous);
+    if let Ok(mut slot) = state.configured.lock() {
+        *slot = previous_configured;
+    }
+    let suffix = if restored {
+        ""
+    } else {
+        "；原热键恢复失败，请重新设置"
+    };
+    let message = format!("注册热键失败：可能已被其他程序占用（{err}{suffix}）");
+    if let Ok(mut slot) = state.failure.lock() {
+        *slot = Some(message.clone());
+    }
+    message
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -677,11 +861,11 @@ pub fn run() {
     let handler_runtime = runtime.clone();
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .plugin(
             tauri_plugin_global_shortcut::Builder::new()
                 .with_handler(move |app, shortcut, event| {
@@ -711,11 +895,16 @@ pub fn run() {
             save_categories,
             view_mode,
             set_view_mode,
-            confirm_quit
+            confirm_quit,
+            frontend_ready,
+            note_txt_path
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             app.manage(runtime.clone());
+            app.manage(PendingNewNote(std::sync::atomic::AtomicBool::new(
+                false,
+            )));
 
             migrate_legacy_data(&handle);
             let config = load_config(&handle);
@@ -760,8 +949,12 @@ pub fn run() {
                 .show_menu_on_left_click(false)
                 .on_menu_event(|app, event| match event.id().as_ref() {
                     "new" => {
+                        if let Some(pending) = app.try_state::<PendingNewNote>() {
+                            pending
+                                .0
+                                .store(true, std::sync::atomic::Ordering::SeqCst);
+                        }
                         show_main_window(app);
-                        let _ = app.emit("new-note", ());
                     }
                     "toggle" => toggle_main_window(app),
                     "quit" => {

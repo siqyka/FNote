@@ -157,7 +157,9 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
       await writeText(text);
       return true;
     } catch {
-      // fall through to the browser fallbacks below
+      // Do not fall back to navigator.clipboard inside the desktop webview:
+      // it triggers WebView2's clipboard permission prompt.
+      return false;
     }
   }
   try {

@@ -16,6 +16,9 @@ dist-ssr
 # Project temp files (single predictable location)
 /temp/
 
+# Machine-specific local agent rules (private, never commit)
+/AGENTS.local.md
+
 # Environment files
 .env
 .env.*

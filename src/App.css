@@ -673,6 +673,10 @@ textarea {
   color: #d49b2a;
 }
 
+.tree-folder-icon.pinned {
+  color: var(--accent);
+}
+
 .tree-folder-name {
   flex: 1;
   min-width: 0;

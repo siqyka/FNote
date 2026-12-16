@@ -65,6 +65,7 @@ type MenuItem = {
 
 const MENU_WIDTH = 150;
 const MENU_ITEM_HEIGHT = 30;
+const PINNED_KEY = "__pinned__";
 
 export default function CategoryTree({
   notes,
@@ -275,7 +276,7 @@ export default function CategoryTree({
     window.addEventListener("pointercancel", onUp);
   };
 
-  const renderFile = (note: Note) => {
+  const renderFile = (note: Note, interactive = true) => {
     const dropClass =
       dropTarget?.kind === "file" && dropTarget.noteId === note.id
         ? ` drop-${dropTarget.position}`
@@ -290,9 +291,11 @@ export default function CategoryTree({
       <div
         key={note.id}
         className={`tree-file${note.id === selectedId ? " active" : ""}${dropClass}${dragClass}${cutClass}`}
-        data-drop="file"
-        data-note-id={note.id}
-        onPointerDown={(event) => startDrag(event, "note", note.id)}
+        data-drop={interactive ? "file" : undefined}
+        data-note-id={interactive ? note.id : undefined}
+        onPointerDown={(event) => {
+          if (interactive) startDrag(event, "note", note.id);
+        }}
         onClick={() => {
           if (suppressClickRef.current) return;
           onSelect(note.id);
@@ -312,19 +315,37 @@ export default function CategoryTree({
     );
   };
 
-  const renderFolder = (categoryId: string | null, name: string) => {
-    const isUncategorized = categoryId === null;
-    const collapsedNow = !isUncategorized && collapsed.has(categoryId);
-    const folderNotes = notes
-      .filter((note) => categoryOf(note) === categoryId && matchesQuery(note))
-      .sort(
-        (a, b) => (a.order ?? 0) - (b.order ?? 0) || a.created_at - b.created_at,
-      );
-    const dropClass =
-      dropTarget?.kind === "category" && dropTarget.categoryId === categoryId
+  const renderFolder = (
+    kind: "category" | "uncategorized" | "pinned",
+    categoryId: string | null,
+    name: string,
+  ) => {
+    const isPinned = kind === "pinned";
+    const isUncategorized = kind === "uncategorized";
+    const collapseKey = isPinned
+      ? PINNED_KEY
+      : isUncategorized
+        ? null
+        : categoryId;
+    const collapsedNow = collapseKey !== null && collapsed.has(collapseKey);
+    const folderNotes = isPinned
+      ? notes
+          .filter((note) => note.pinned && matchesQuery(note))
+          .sort((a, b) => b.updated_at - a.updated_at)
+      : notes
+          .filter((note) => categoryOf(note) === categoryId && matchesQuery(note))
+          .sort(
+            (a, b) =>
+              (a.order ?? 0) - (b.order ?? 0) || a.created_at - b.created_at,
+          );
+    const dropClass = isPinned
+      ? ""
+      : dropTarget?.kind === "category" &&
+          !isUncategorized &&
+          dropTarget.categoryId === categoryId
         ? ` drop-${dropTarget.position}`
         : dropTarget?.kind === "folder" &&
-            dropTarget.categoryId === categoryId
+            dropTarget.categoryId === (isUncategorized ? null : categoryId)
           ? " drop-inside"
           : "";
     const dragClass =
@@ -332,21 +353,27 @@ export default function CategoryTree({
         ? " dragging"
         : "";
     return (
-      <div className="tree-folder" key={categoryId ?? "__none__"}>
+      <div
+        className="tree-folder"
+        key={isPinned ? PINNED_KEY : (categoryId ?? "__none__")}
+      >
         <div
           className={`tree-folder-head${dropClass}${dragClass}`}
-          data-drop="folder"
-          data-category-id={categoryId ?? "__none__"}
+          data-drop={isPinned ? undefined : "folder"}
+          data-category-id={isPinned ? undefined : (categoryId ?? "__none__")}
           onPointerDown={(event) => {
-            if (!isUncategorized) startDrag(event, "category", categoryId);
+            if (kind === "category" && categoryId !== null) {
+              startDrag(event, "category", categoryId);
+            }
           }}
           onClick={() => {
-            if (suppressClickRef.current || isUncategorized) return;
-            toggleCollapse(categoryId);
+            if (suppressClickRef.current || collapseKey === null) return;
+            toggleCollapse(collapseKey);
           }}
           onContextMenu={(event) => {
             event.preventDefault();
             event.stopPropagation();
+            if (isPinned) return;
             setMenu({
               kind: "folder",
               categoryId,
@@ -356,14 +383,16 @@ export default function CategoryTree({
           }}
         >
           <span
-            className={`tree-chevron${collapsedNow ? "" : " open"}${isUncategorized ? " hidden" : ""}`}
+            className={`tree-chevron${collapsedNow ? "" : " open"}${collapseKey === null ? " hidden" : ""}`}
           >
             <ChevronIcon size={11} />
           </span>
-          <span className="tree-folder-icon">
+          <span className={`tree-folder-icon${isPinned ? " pinned" : ""}`}>
             <FolderIcon size={15} open={!collapsedNow} />
           </span>
-          {renamingId !== null && renamingId === categoryId ? (
+          {kind === "category" &&
+          renamingId !== null &&
+          renamingId === categoryId ? (
             <input
               className="tree-rename-input"
               value={renameValue}
@@ -389,7 +418,9 @@ export default function CategoryTree({
           <span className="tree-folder-count">{folderNotes.length}</span>
         </div>
         {!collapsedNow && (
-          <div className="tree-files">{folderNotes.map(renderFile)}</div>
+          <div className="tree-files">
+            {folderNotes.map((note) => renderFile(note, !isPinned))}
+          </div>
         )}
       </div>
     );
@@ -489,8 +520,12 @@ export default function CategoryTree({
         setMenu({ kind: "blank", x: event.clientX, y: event.clientY });
       }}
     >
-      {categories.map((category) => renderFolder(category.id, category.name))}
-      {renderFolder(null, "未分类")}
+      {notes.some((note) => note.pinned) &&
+        renderFolder("pinned", null, "置顶")}
+      {categories.map((category) =>
+        renderFolder("category", category.id, category.name),
+      )}
+      {renderFolder("uncategorized", null, "未分类")}
       {menu &&
         createPortal(
           <div

@@ -452,7 +452,7 @@ export default function App() {
     const names = new Set(categories.map((category) => category.name));
     let name = "新分类";
     let suffix = 2;
-    while (names.has(name)) {
+    while (names.has(name) || name === "置顶") {
       name = `新分类 ${suffix}`;
       suffix += 1;
     }
@@ -468,6 +468,10 @@ export default function App() {
   const renameCategory = useCallback((id: string, name: string) => {
     const trimmed = name.trim();
     if (!trimmed) return;
+    if (trimmed === "置顶") {
+      setToast("「置顶」是系统保留分类名，请换一个名称");
+      return;
+    }
     setCategories((prev) =>
       prev.map((category) =>
         category.id === id ? { ...category, name: trimmed } : category,

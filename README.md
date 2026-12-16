@@ -4,6 +4,13 @@
 
 基于 [Tauri 2](https://tauri.app/) + React + TypeScript 构建，发布体积约几 MB，依赖系统自带的 WebView2。
 
+## 下载
+
+[前往 GitHub Releases 下载最新版本（Windows x64）](https://github.com/siqyka/FNote/releases/latest)
+
+- `fnote.exe`：便携版（需要 WebView2 Runtime，Windows 11 自带）
+- `FNote_0.1.0_x64-setup.exe`：NSIS 安装包
+
 ## 功能
 
 - **全局热键**：默认 `Alt + Space`：窗口在托盘时显示；窗口当前在最前面时隐藏；窗口被其它窗口挡住时置前。可在窗口右上角的「设置」里录制新的组合键，配置保存在 `config.json`

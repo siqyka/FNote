@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import CategoryTree from "./CategoryTree";
 import {
+  confirmQuit,
   copyTextToClipboard,
   getDataDirInfo,
   getHotkeyState,
@@ -19,6 +21,7 @@ import {
 } from "./lib/storage";
 import type {
   Category,
+  DataDirInfo,
   Note,
   NoteClipboard,
   NoteMoveTarget,
@@ -39,6 +42,8 @@ import {
 
 type Filter = "all" | "pinned";
 type SaveState = "idle" | "saving" | "saved" | "error";
+const SAVE_RETRY_DELAY_MS = 1500;
+const SAVE_MAX_RETRIES = 3;
 type ResizeDir =
   | "East"
   | "North"
@@ -101,7 +106,7 @@ function shortcutFromEvent(event: KeyboardEvent): string | null {
   if (event.ctrlKey) parts.push("Ctrl");
   if (event.altKey) parts.push("Alt");
   if (event.shiftKey) parts.push("Shift");
-  if (event.metaKey) parts.push("Win");
+  if (event.metaKey) parts.push("Super");
   if (parts.length === 0) return null;
   parts.push(event.code);
   return parts.join("+");
@@ -194,10 +199,18 @@ export default function App() {
   const searchRef = useRef<HTMLInputElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
+  const switchingRef = useRef(false);
   const skipPersist = useRef(false);
   const skipCategoriesPersist = useRef(false);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
+  const categoriesChain = useRef<Promise<void>>(Promise.resolve());
   const pendingSaves = useRef(0);
+  const retryRef = useRef<{
+    timer: number | null;
+    count: number;
+    notes: Note[] | null;
+    version: number;
+  }>({ timer: null, count: 0, notes: null, version: 0 });
 
   useEffect(() => {
     let cancelled = false;
@@ -236,22 +249,86 @@ export default function App() {
     };
   }, []);
 
-  const persist = useCallback((next: Note[]) => {
-    pendingSaves.current += 1;
-    setSaveState("saving");
-    saveChain.current = saveChain.current
-      .catch(() => undefined)
-      .then(() => saveNotes(next))
-      .then(() => {
-        pendingSaves.current -= 1;
-        if (pendingSaves.current === 0) setSaveState("saved");
-      })
-      .catch((err) => {
-        pendingSaves.current -= 1;
-        setSaveState("error");
-        console.error("save_notes failed", err);
-      });
+  const scheduleSaveRetry = useCallback(function scheduleSaveRetry(
+    snapshot: Note[],
+    version: number,
+  ): void {
+    const retry = retryRef.current;
+    if (retry.version !== version || switchingRef.current === true) return;
+    retry.notes = snapshot;
+    if (retry.timer !== null || retry.count >= SAVE_MAX_RETRIES) return;
+    retry.count += 1;
+    retry.timer = window.setTimeout(() => {
+      retry.timer = null;
+      if (
+        retry.version !== version ||
+        retry.notes !== snapshot ||
+        switchingRef.current === true
+      ) {
+        return;
+      }
+      saveChain.current = saveChain.current
+        .catch(() => undefined)
+        .then(() => saveNotes(snapshot))
+        .then(() => {
+          if (retry.version !== version) return;
+          retry.count = 0;
+          retry.notes = null;
+          if (pendingSaves.current === 0) setSaveState("saved");
+        })
+        .catch((err) => {
+          if (retry.version !== version) return;
+          console.error("save_notes retry failed", err);
+          setSaveState("error");
+          scheduleSaveRetry(snapshot, version);
+        });
+    }, SAVE_RETRY_DELAY_MS);
   }, []);
+
+  const persist = useCallback(
+    (next: Note[]) => {
+      if (switchingRef.current === true) return;
+      const retry = retryRef.current;
+      if (retry.timer !== null) {
+        window.clearTimeout(retry.timer);
+        retry.timer = null;
+      }
+      retry.count = 0;
+      retry.notes = null;
+      retry.version += 1;
+      const version = retry.version;
+      pendingSaves.current += 1;
+      setSaveState("saving");
+      saveChain.current = saveChain.current
+        .catch(() => undefined)
+        .then(() => saveNotes(next))
+        .then(() => {
+          pendingSaves.current -= 1;
+          if (retry.version !== version) return;
+          retry.count = 0;
+          retry.notes = null;
+          if (pendingSaves.current === 0) setSaveState("saved");
+        })
+        .catch((err) => {
+          pendingSaves.current -= 1;
+          console.error("save_notes failed", err);
+          if (retry.version !== version) return;
+          setSaveState("error");
+          scheduleSaveRetry(next, version);
+        });
+    },
+    [scheduleSaveRetry],
+  );
+
+  useEffect(
+    () => () => {
+      if (retryRef.current.timer !== null) {
+        window.clearTimeout(retryRef.current.timer);
+        retryRef.current.timer = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
     if (!loaded || loadError) return;
@@ -263,15 +340,19 @@ export default function App() {
   }, [notes, loaded, loadError, persist]);
 
   useEffect(() => {
+    if (switchingRef.current === true) return;
     if (!loaded || loadError) return;
     if (skipCategoriesPersist.current) {
       skipCategoriesPersist.current = false;
       return;
     }
-    void saveCategories(categories).catch((err) => {
-      console.error("save_categories failed", err);
-      setToast("分类保存失败");
-    });
+    categoriesChain.current = categoriesChain.current
+      .catch(() => undefined)
+      .then(() => saveCategories(categories))
+      .catch((err) => {
+        console.error("save_categories failed", err);
+        setToast("分类保存失败");
+      });
   }, [categories, loaded, loadError]);
 
   useEffect(() => {
@@ -324,6 +405,31 @@ export default function App() {
       unlisten?.();
     };
   }, [createNote]);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let unlisten: (() => void) | null = null;
+    let disposed = false;
+    void listen("quit-requested", async () => {
+      await saveChain.current.catch(() => undefined);
+      try {
+        await confirmQuit();
+      } catch (err) {
+        console.error("confirm_quit failed", err);
+      }
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((err) => {
+        console.error("listen quit-requested failed", err);
+      });
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, []);
 
   const visibleNotes = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -386,12 +492,24 @@ export default function App() {
   }, []);
 
   const applyDataDir = useCallback(async (path: string | null) => {
+    switchingRef.current = true;
+    const retry = retryRef.current;
+    if (retry.timer !== null) {
+      window.clearTimeout(retry.timer);
+      retry.timer = null;
+    }
+    retry.count = 0;
+    retry.notes = null;
     setDataDirError(null);
     setDataDirNotice(null);
     setDataDirBusy(true);
+    let info: DataDirInfo | null = null;
     try {
-      await saveChain.current.catch(() => undefined);
-      const info = await setDataDirConfig(path);
+      await Promise.all([
+        saveChain.current.catch(() => undefined),
+        categoriesChain.current.catch(() => undefined),
+      ]);
+      info = await setDataDirConfig(path);
       setDataDir(info.dir);
       setDataDirIsDefault(info.is_default);
       setDataDirNotice(info.notice ?? null);
@@ -408,8 +526,22 @@ export default function App() {
       setConfirmDelete(false);
       setSaveState("saved");
     } catch (err) {
-      setDataDirError(String(err));
+      if (info !== null) {
+        skipPersist.current = true;
+        skipCategoriesPersist.current = true;
+        setDataDir(info.dir);
+        setDataDirIsDefault(info.is_default);
+        setNotes([]);
+        setCategories([]);
+        setSelectedId(null);
+        setDataDirError(
+          `目录已切换但笔记加载失败，请检查目标文件夹：${String(err)}`,
+        );
+      } else {
+        setDataDirError(String(err));
+      }
     } finally {
+      switchingRef.current = false;
       setDataDirBusy(false);
     }
   }, []);
@@ -655,6 +787,8 @@ export default function App() {
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (dataDirBusy) return;
+      if (event.repeat) return;
       if (recording) {
         if (event.key === "Escape") {
           event.preventDefault();
@@ -698,7 +832,15 @@ export default function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [confirmDelete, query, createNote, recording, settingsOpen, applyHotkey]);
+  }, [
+    confirmDelete,
+    dataDirBusy,
+    query,
+    createNote,
+    recording,
+    settingsOpen,
+    applyHotkey,
+  ]);
 
   useEffect(() => {
     if (!settingsOpen) return;
@@ -1122,6 +1264,11 @@ export default function App() {
       {toast && (
         <div className="toast" role="status">
           {toast}
+        </div>
+      )}
+      {dataDirBusy && (
+        <div className="dir-switch-overlay" role="status" aria-live="polite">
+          正在切换数据目录…
         </div>
       )}
     </div>

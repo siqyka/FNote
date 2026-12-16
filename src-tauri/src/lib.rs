@@ -492,6 +492,11 @@ fn hide_window(app: AppHandle) {
 }
 
 #[tauri::command]
+fn confirm_quit(app: AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
 fn hotkey_state(state: State<'_, HotkeyRuntime>) -> HotkeyState {
     current_hotkey_state(&state)
 }
@@ -553,17 +558,15 @@ fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, Str
     let target_has_notes = target.join("notes.json").exists();
     let mut notice = None;
     if target_has_notes && !reset_to_default {
+        read_metadata_notes(&target.join("notes.json")).map_err(|_| {
+            "目标文件夹已有 notes.json 但无法读取（可能已损坏），未切换数据目录".to_string()
+        })?;
         notice = Some(
             "目标文件夹已有笔记，已显示该文件夹里的笔记；原位置的笔记仍保留在旧文件夹中。"
                 .to_string(),
         );
     } else {
-        copy_data_file(&current_dir.join("notes.json"), &target.join("notes.json"), true)?;
-        copy_data_file(
-            &current_dir.join("notes.json.bak"),
-            &target.join("notes.json.bak"),
-            true,
-        )?;
+        copy_dir_files(&current_dir.join("notes"), &target.join("notes"), true)?;
         copy_data_file(
             &current_dir.join("categories.json"),
             &target.join("categories.json"),
@@ -574,7 +577,16 @@ fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, Str
             &target.join("categories.json.bak"),
             true,
         )?;
-        copy_dir_files(&current_dir.join("notes"), &target.join("notes"), true)?;
+        copy_data_file(
+            &current_dir.join("notes.json.bak"),
+            &target.join("notes.json.bak"),
+            true,
+        )?;
+        copy_data_file(
+            &current_dir.join("notes.json"),
+            &target.join("notes.json"),
+            true,
+        )?;
     }
 
     let mut config = load_config(&app);
@@ -698,7 +710,8 @@ pub fn run() {
             load_categories,
             save_categories,
             view_mode,
-            set_view_mode
+            set_view_mode,
+            confirm_quit
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -751,7 +764,14 @@ pub fn run() {
                         let _ = app.emit("new-note", ());
                     }
                     "toggle" => toggle_main_window(app),
-                    "quit" => app.exit(0),
+                    "quit" => {
+                        let _ = app.emit("quit-requested", ());
+                        let handle = app.clone();
+                        std::thread::spawn(move || {
+                            std::thread::sleep(std::time::Duration::from_secs(3));
+                            handle.exit(0);
+                        });
+                    }
                     _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {

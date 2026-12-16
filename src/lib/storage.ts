@@ -247,3 +247,7 @@ export async function onNewNote(callback: () => void): Promise<() => void> {
   if (!isTauriRuntime) return () => {};
   return listen("new-note", callback);
 }
+
+export async function confirmQuit(): Promise<void> {
+  await invoke<void>("confirm_quit");
+}

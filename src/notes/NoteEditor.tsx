@@ -1,14 +1,13 @@
 import "./editor.css";
 import type { RefObject } from "react";
 import { NoteIcon, PinIcon, PlusIcon, TrashIcon } from "../icons";
-import { formatHotkey } from "../settings/hotkey";
 import { formatTime } from "./format";
 import type { Note } from "./types";
 
 type Props = {
   selected: Note | null;
   notes: Note[];
-  hotkey: string;
+  hotkeyHint: string;
   confirmDelete: boolean;
   titleRef: RefObject<HTMLInputElement | null>;
   onUpdateSelected: (
@@ -23,7 +22,7 @@ type Props = {
 export function NoteEditor({
   selected,
   notes,
-  hotkey,
+  hotkeyHint,
   confirmDelete,
   titleRef,
   onUpdateSelected,
@@ -107,7 +106,7 @@ export function NoteEditor({
           </h3>
           <p>
             {notes.length === 0
-              ? `按 ${formatHotkey(hotkey).join(" + ")} 随时呼出 FNote，内容会自动保存在本机。`
+              ? `按 ${hotkeyHint} 随时呼出 FNote，内容会自动保存在本机。`
               : "从左侧列表选择一条笔记，或新建一条。"}
           </p>
           {notes.length === 0 && (

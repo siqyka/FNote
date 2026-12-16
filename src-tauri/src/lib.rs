@@ -27,6 +27,22 @@ struct Note {
     created_at: u64,
     #[serde(default)]
     updated_at: u64,
+    #[serde(default)]
+    category_id: Option<String>,
+    #[serde(default)]
+    order: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Category {
+    id: String,
+    name: String,
+    #[serde(default)]
+    order: i64,
+}
+
+fn default_view_mode() -> String {
+    "list".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -35,6 +51,8 @@ struct AppConfig {
     hotkey: String,
     #[serde(default)]
     data_dir: Option<String>,
+    #[serde(default = "default_view_mode")]
+    view_mode: String,
 }
 
 impl Default for AppConfig {
@@ -42,6 +60,7 @@ impl Default for AppConfig {
         Self {
             hotkey: default_hotkey(),
             data_dir: None,
+            view_mode: default_view_mode(),
         }
     }
 }
@@ -89,7 +108,11 @@ fn show_main_window(app: &AppHandle) {
 
 fn toggle_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
-        if window.is_visible().unwrap_or(false) {
+        // Hide only when the window is visible and currently focused; if it
+        // is visible but covered by another window, bring it to the front.
+        let visible = window.is_visible().unwrap_or(false);
+        let focused = window.is_focused().unwrap_or(false);
+        if visible && focused {
             let _ = window.hide();
         } else {
             show_main_window(app);
@@ -120,7 +143,13 @@ fn migrate_legacy_data(app: &AppHandle) {
         return;
     }
     let _ = fs::create_dir_all(&new_dir);
-    for name in ["notes.json", "notes.json.bak", "config.json"] {
+    for name in [
+        "notes.json",
+        "notes.json.bak",
+        "categories.json",
+        "categories.json.bak",
+        "config.json",
+    ] {
         let from = old_dir.join(name);
         let to = new_dir.join(name);
         if from.exists() && !to.exists() {
@@ -139,6 +168,10 @@ fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
 
 fn notes_file(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(resolve_data_dir(app)?.join("notes.json"))
+}
+
+fn categories_file(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(resolve_data_dir(app)?.join("categories.json"))
 }
 
 fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
@@ -229,6 +262,60 @@ fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn load_categories(app: AppHandle) -> Result<Vec<Category>, String> {
+    let _guard = NOTES_LOCK
+        .lock()
+        .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
+    let path = categories_file(&app)?;
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    let raw = fs::read_to_string(&path).map_err(|err| format!("读取分类失败: {err}"))?;
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    serde_json::from_str::<Vec<Category>>(&raw).map_err(|err| format!("解析分类失败: {err}"))
+}
+
+#[tauri::command]
+fn save_categories(app: AppHandle, categories: Vec<Category>) -> Result<(), String> {
+    let _guard = NOTES_LOCK
+        .lock()
+        .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
+    let path = categories_file(&app)?;
+    let dir = path
+        .parent()
+        .ok_or_else(|| "无效的分类文件路径".to_string())?;
+    fs::create_dir_all(dir).map_err(|err| format!("创建数据目录失败: {err}"))?;
+    if path.exists() {
+        let _ = fs::copy(&path, dir.join("categories.json.bak"));
+    }
+    let json = serde_json::to_string_pretty(&categories).map_err(|err| err.to_string())?;
+    let tmp = dir.join("categories.json.tmp");
+    fs::write(&tmp, json.as_bytes()).map_err(|err| format!("写入临时文件失败: {err}"))?;
+    fs::rename(&tmp, &path).map_err(|err| format!("替换分类文件失败: {err}"))?;
+    Ok(())
+}
+
+#[tauri::command]
+fn view_mode(app: AppHandle) -> String {
+    if load_config(&app).view_mode == "category" {
+        "category".to_string()
+    } else {
+        "list".to_string()
+    }
+}
+
+#[tauri::command]
+fn set_view_mode(app: AppHandle, mode: String) -> Result<String, String> {
+    let normalized = if mode == "category" { "category" } else { "list" };
+    let mut config = load_config(&app);
+    config.view_mode = normalized.to_string();
+    save_config(&app, &config)?;
+    Ok(normalized.to_string())
+}
+
+#[tauri::command]
 fn hide_window(app: AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
@@ -251,7 +338,7 @@ fn data_dir_info(app: AppHandle) -> Result<DataDirInfo, String> {
     })
 }
 
-fn copy_notes(from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
+fn copy_data_file(from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
     if !from.exists() {
         return Ok(());
     }
@@ -302,25 +389,32 @@ fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, Str
                 .to_string(),
         );
     } else {
-        copy_notes(&current_dir.join("notes.json"), &target.join("notes.json"), true)?;
-        copy_notes(
+        copy_data_file(&current_dir.join("notes.json"), &target.join("notes.json"), true)?;
+        copy_data_file(
             &current_dir.join("notes.json.bak"),
             &target.join("notes.json.bak"),
             true,
         )?;
+        copy_data_file(
+            &current_dir.join("categories.json"),
+            &target.join("categories.json"),
+            true,
+        )?;
+        copy_data_file(
+            &current_dir.join("categories.json.bak"),
+            &target.join("categories.json.bak"),
+            true,
+        )?;
     }
 
-    let config = load_config(&app);
+    let mut config = load_config(&app);
     let is_default = target == default_dir;
-    let next = AppConfig {
-        hotkey: config.hotkey,
-        data_dir: if is_default {
-            None
-        } else {
-            Some(target.to_string_lossy().to_string())
-        },
+    config.data_dir = if is_default {
+        None
+    } else {
+        Some(target.to_string_lossy().to_string())
     };
-    save_config(&app, &next)?;
+    save_config(&app, &config)?;
     Ok(DataDirInfo {
         dir: target.to_string_lossy().to_string(),
         is_default,
@@ -349,13 +443,9 @@ fn set_hotkey(
     match register_shortcut(&app, &trimmed) {
         Ok(shortcut) => {
             let canonical = shortcut.into_string();
-            if let Err(err) = save_config(
-                &app,
-                &AppConfig {
-                    hotkey: canonical.clone(),
-                    data_dir: load_config(&app).data_dir,
-                },
-            ) {
+            let mut config = load_config(&app);
+            config.hotkey = canonical.clone();
+            if let Err(err) = save_config(&app, &config) {
                 let _ = app.global_shortcut().unregister(shortcut);
                 if let Some(prev) = previous {
                     let _ = app.global_shortcut().register(prev);
@@ -430,7 +520,11 @@ pub fn run() {
             hotkey_state,
             set_hotkey,
             data_dir_info,
-            set_data_dir
+            set_data_dir,
+            load_categories,
+            save_categories,
+            view_mode,
+            set_view_mode
         ])
         .setup(move |app| {
             let handle = app.handle().clone();

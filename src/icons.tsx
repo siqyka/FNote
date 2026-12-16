@@ -116,3 +116,26 @@ export function AlertIcon({ size = 16 }: IconProps) {
     </svg>
   );
 }
+
+export function ChevronIcon({ size = 12 }: IconProps) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...stroke} aria-hidden="true">
+      <path d="m9 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+export function FolderIcon({ size = 15, open = false }: IconProps & { open?: boolean }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" {...stroke} aria-hidden="true">
+      {open ? (
+        <>
+          <path d="M3.5 8.5V6a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v1" />
+          <path d="M3.5 8.5h17.2a1 1 0 0 1 .97 1.24l-1.6 6.7A2 2 0 0 1 18.12 18H5.3a2 2 0 0 1-1.95-1.55L2.2 9.8a1 1 0 0 1 .97-1.3Z" />
+        </>
+      ) : (
+        <path d="M3.5 7a2 2 0 0 1 2-2h4l2 2h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2V7Z" />
+      )}
+    </svg>
+  );
+}

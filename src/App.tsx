@@ -1,16 +1,29 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { getCurrentWindow } from "@tauri-apps/api/window";
+import CategoryTree from "./CategoryTree";
 import {
+  copyTextToClipboard,
   getDataDirInfo,
   getHotkeyState,
+  getViewMode,
   hideMainWindow,
+  loadCategories,
   loadNotes,
   onNewNote,
   pickDataDir,
+  saveCategories,
   saveNotes,
   setDataDir as setDataDirConfig,
   setHotkey,
+  setViewMode as saveViewMode,
 } from "./lib/storage";
-import type { Note } from "./types";
+import type {
+  Category,
+  Note,
+  NoteClipboard,
+  NoteMoveTarget,
+  ViewMode,
+} from "./types";
 import {
   AlertIcon,
   Logo,
@@ -26,6 +39,26 @@ import {
 
 type Filter = "all" | "pinned";
 type SaveState = "idle" | "saving" | "saved" | "error";
+type ResizeDir =
+  | "East"
+  | "North"
+  | "NorthEast"
+  | "NorthWest"
+  | "South"
+  | "SouthEast"
+  | "SouthWest"
+  | "West";
+
+const RESIZE_HANDLES: { dir: ResizeDir; className: string }[] = [
+  { dir: "North", className: "resize-n" },
+  { dir: "South", className: "resize-s" },
+  { dir: "East", className: "resize-e" },
+  { dir: "West", className: "resize-w" },
+  { dir: "NorthEast", className: "resize-ne" },
+  { dir: "NorthWest", className: "resize-nw" },
+  { dir: "SouthEast", className: "resize-se" },
+  { dir: "SouthWest", className: "resize-sw" },
+];
 
 const MODIFIER_CODES = new Set([
   "ControlLeft",
@@ -88,6 +121,10 @@ function sortNotes(list: Note[]): Note[] {
   });
 }
 
+function sortCategories(list: Category[]): Category[] {
+  return [...list].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+}
+
 function formatTime(ts: number): string {
   if (!ts) return "";
   const d = new Date(ts);
@@ -108,9 +145,26 @@ function formatTime(ts: number): string {
   return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+function truncateChars(text: string, max: number): string {
+  const chars = Array.from(text);
+  if (chars.length <= max) return text;
+  return `${chars.slice(0, max).join("")}...`;
+}
+
 function snippetOf(note: Note): string {
-  const text = note.body.replace(/\s+/g, " ").trim();
-  return text || "（空笔记）";
+  const firstLine =
+    note.body
+      .split(/\r?\n/)
+      .find((line) => line.trim().length > 0) ?? "";
+  const text = firstLine.replace(/\s+/g, " ").trim();
+  if (!text) return "（空笔记）";
+  return truncateChars(text, 15);
+}
+
+function titlePreview(note: Note): string {
+  const title = note.title.trim();
+  if (!title) return "无标题";
+  return truncateChars(title, 10);
 }
 
 export default function App() {
@@ -131,12 +185,17 @@ export default function App() {
   const [dataDirError, setDataDirError] = useState<string | null>(null);
   const [dataDirNotice, setDataDirNotice] = useState<string | null>(null);
   const [dataDirBusy, setDataDirBusy] = useState(false);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [viewMode, setViewModeState] = useState<ViewMode>("list");
+  const [clipboard, setClipboard] = useState<NoteClipboard | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const titleRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const settingsRef = useRef<HTMLDivElement>(null);
   const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const skipPersist = useRef(false);
+  const skipCategoriesPersist = useRef(false);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const pendingSaves = useRef(0);
 
@@ -144,20 +203,26 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [loadedNotes, hotkeyInfo, dirInfo] = await Promise.all([
+        const [loadedNotes, hotkeyInfo, dirInfo, loadedCategories, mode] =
+          await Promise.all([
           loadNotes(),
           getHotkeyState(),
           getDataDirInfo(),
+          loadCategories(),
+          getViewMode(),
         ]);
         if (cancelled) return;
         const sorted = sortNotes(loadedNotes);
         skipPersist.current = true;
+        skipCategoriesPersist.current = true;
         setNotes(sorted);
+        setCategories(sortCategories(loadedCategories));
         setSelectedId(sorted[0]?.id ?? null);
         setHotkeyValue(hotkeyInfo.hotkey);
         setHotkeyError(hotkeyInfo.error);
         setDataDir(dirInfo.dir);
         setDataDirIsDefault(dirInfo.is_default);
+        setViewModeState(mode);
         setSaveState("saved");
         setLoaded(true);
       } catch (err) {
@@ -197,20 +262,52 @@ export default function App() {
     persist(notes);
   }, [notes, loaded, loadError, persist]);
 
-  const createNote = useCallback(() => {
+  useEffect(() => {
+    if (!loaded || loadError) return;
+    if (skipCategoriesPersist.current) {
+      skipCategoriesPersist.current = false;
+      return;
+    }
+    void saveCategories(categories).catch((err) => {
+      console.error("save_categories failed", err);
+      setToast("分类保存失败");
+    });
+  }, [categories, loaded, loadError]);
+
+  useEffect(() => {
+    if (!toast) return;
+    const timer = window.setTimeout(() => setToast(null), 2200);
+    return () => window.clearTimeout(timer);
+  }, [toast]);
+
+  const createNote = useCallback((categoryId: string | null = null) => {
     const now = Date.now();
-    const note: Note = {
-      id: newId(),
-      title: "",
-      body: "",
-      pinned: false,
-      created_at: now,
-      updated_at: now,
-    };
+    const id = newId();
+    setNotes((prev) => {
+      let maxOrder = -1;
+      for (const item of prev) {
+        if (
+          (item.category_id ?? null) === categoryId &&
+          (item.order ?? 0) > maxOrder
+        ) {
+          maxOrder = item.order ?? 0;
+        }
+      }
+      const note: Note = {
+        id,
+        title: "",
+        body: "",
+        pinned: false,
+        created_at: now,
+        updated_at: now,
+        category_id: categoryId,
+        order: maxOrder + 1,
+      };
+      return [note, ...prev];
+    });
     setFilter("all");
     setQuery("");
-    setNotes((prev) => [note, ...prev]);
-    setSelectedId(note.id);
+    setSelectedId(id);
     setConfirmDelete(false);
     requestAnimationFrame(() => titleRef.current?.focus());
   }, []);
@@ -298,9 +395,15 @@ export default function App() {
       setDataDir(info.dir);
       setDataDirIsDefault(info.is_default);
       setDataDirNotice(info.notice ?? null);
-      const fresh = sortNotes(await loadNotes());
+      const [freshNotes, freshCategories] = await Promise.all([
+        loadNotes(),
+        loadCategories(),
+      ]);
       skipPersist.current = true;
+      skipCategoriesPersist.current = true;
+      const fresh = sortNotes(freshNotes);
       setNotes(fresh);
+      setCategories(sortCategories(freshCategories));
       setSelectedId(fresh[0]?.id ?? null);
       setConfirmDelete(false);
       setSaveState("saved");
@@ -322,6 +425,230 @@ export default function App() {
     }
   }, [applyDataDir, dataDir]);
 
+  const changeViewMode = useCallback(async (next: ViewMode) => {
+    setViewModeState(next);
+    try {
+      const saved = await saveViewMode(next);
+      setViewModeState(saved);
+    } catch (err) {
+      console.error("set_view_mode failed", err);
+      setToast("保存侧栏模式失败");
+    }
+  }, []);
+
+  const categoryLabelOf = useCallback(
+    (note: Note): string => {
+      if (!note.category_id) return "未分类";
+      return (
+        categories.find((category) => category.id === note.category_id)?.name ??
+        "未分类"
+      );
+    },
+    [categories],
+  );
+
+  const createCategory = useCallback((): { id: string; name: string } => {
+    const id = newId();
+    const names = new Set(categories.map((category) => category.name));
+    let name = "新分类";
+    let suffix = 2;
+    while (names.has(name)) {
+      name = `新分类 ${suffix}`;
+      suffix += 1;
+    }
+    const order =
+      categories.reduce(
+        (max, category) => Math.max(max, category.order ?? 0),
+        -1,
+      ) + 1;
+    setCategories((prev) => [...prev, { id, name, order }]);
+    return { id, name };
+  }, [categories]);
+
+  const renameCategory = useCallback((id: string, name: string) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    setCategories((prev) =>
+      prev.map((category) =>
+        category.id === id ? { ...category, name: trimmed } : category,
+      ),
+    );
+  }, []);
+
+  const deleteCategory = useCallback((id: string) => {
+    setCategories((prev) => {
+      const remaining = prev.filter((category) => category.id !== id);
+      return remaining.map((category, index) => ({
+        ...category,
+        order: index,
+      }));
+    });
+    setNotes((prev) => {
+      let maxOrder = -1;
+      for (const note of prev) {
+        if ((note.category_id ?? null) === null) {
+          maxOrder = Math.max(maxOrder, note.order ?? 0);
+        }
+      }
+      return prev.map((note) => {
+        if (note.category_id !== id) return note;
+        maxOrder += 1;
+        return { ...note, category_id: null, order: maxOrder };
+      });
+    });
+    setToast("分类已删除，其中的笔记已移至未分类");
+  }, []);
+
+  const copyNoteToClipboard = useCallback((id: string) => {
+    setClipboard({ noteId: id, cut: false });
+    setToast("已复制笔记");
+  }, []);
+
+  const cutNoteToClipboard = useCallback((id: string) => {
+    setClipboard({ noteId: id, cut: true });
+    setToast("已剪切笔记");
+  }, []);
+
+  const pasteToCategory = useCallback(
+    (categoryId: string | null) => {
+      if (!clipboard) return;
+      const source = notes.find((note) => note.id === clipboard.noteId);
+      if (!source) {
+        setClipboard(null);
+        return;
+      }
+      setNotes((prev) => {
+        let maxOrder = -1;
+        for (const note of prev) {
+          if ((note.category_id ?? null) === categoryId) {
+            maxOrder = Math.max(maxOrder, note.order ?? 0);
+          }
+        }
+        if (clipboard.cut) {
+          return prev.map((note) =>
+            note.id === clipboard.noteId
+              ? { ...note, category_id: categoryId, order: maxOrder + 1 }
+              : note,
+          );
+        }
+        const now = Date.now();
+        const copy: Note = {
+          ...source,
+          id: newId(),
+          title: source.title ? `${source.title} 副本` : "",
+          pinned: false,
+          created_at: now,
+          updated_at: now,
+          category_id: categoryId,
+          order: maxOrder + 1,
+        };
+        return [...prev, copy];
+      });
+      if (clipboard.cut) setClipboard(null);
+      setToast(clipboard.cut ? "已移动到分类" : "已粘贴副本");
+    },
+    [clipboard, notes],
+  );
+
+  const copyNotePath = useCallback(
+    async (id: string) => {
+      const note = notes.find((item) => item.id === id);
+      if (!note) return;
+      const path = `${categoryLabelOf(note)}/${note.title.trim() || "无标题"}`;
+      const ok = await copyTextToClipboard(path);
+      setToast(ok ? `已复制路径：${path}` : "复制路径失败");
+    },
+    [notes, categoryLabelOf],
+  );
+
+  const requestDeleteNote = useCallback((id: string) => {
+    setSelectedId(id);
+    setConfirmDelete(true);
+  }, []);
+
+  const reorderCategories = useCallback(
+    (fromId: string, toId: string, position: "before" | "after") => {
+      setCategories((prev) => {
+        const fromIndex = prev.findIndex((category) => category.id === fromId);
+        if (fromIndex < 0 || fromId === toId) return prev;
+        const next = [...prev];
+        const [moved] = next.splice(fromIndex, 1);
+        let insertIndex = next.findIndex((category) => category.id === toId);
+        if (insertIndex < 0) return prev;
+        if (position === "after") insertIndex += 1;
+        next.splice(insertIndex, 0, moved);
+        return next.map((category, index) => ({
+          ...category,
+          order: index,
+        }));
+      });
+    },
+    [],
+  );
+
+  const moveNote = useCallback((noteId: string, target: NoteMoveTarget) => {
+    setNotes((prev) => {
+      const dragged = prev.find((note) => note.id === noteId);
+      if (!dragged) return prev;
+      const categoryOf = (note: Note) => note.category_id ?? null;
+      if (target.kind === "folder") {
+        let maxOrder = -1;
+        for (const note of prev) {
+          if (note.id !== noteId && categoryOf(note) === target.categoryId) {
+            maxOrder = Math.max(maxOrder, note.order ?? 0);
+          }
+        }
+        return prev.map((note) =>
+          note.id === noteId
+            ? {
+                ...note,
+                category_id: target.categoryId,
+                order: maxOrder + 1,
+              }
+            : note,
+        );
+      }
+      const targetNote = prev.find((note) => note.id === target.noteId);
+      if (!targetNote) return prev;
+      const targetCategory = categoryOf(targetNote);
+      const siblings = prev
+        .filter(
+          (note) => note.id !== noteId && categoryOf(note) === targetCategory,
+        )
+        .sort(
+          (a, b) =>
+            (a.order ?? 0) - (b.order ?? 0) || a.created_at - b.created_at,
+        );
+      const targetIndex = siblings.findIndex(
+        (note) => note.id === target.noteId,
+      );
+      if (targetIndex < 0) return prev;
+      const insertIndex =
+        target.position === "before" ? targetIndex : targetIndex + 1;
+      siblings.splice(insertIndex, 0, {
+        ...dragged,
+        category_id: targetCategory,
+      });
+      const orderMap = new Map(
+        siblings.map((note, index) => [note.id, index]),
+      );
+      return prev.map((note) => {
+        if (note.id === noteId) {
+          return {
+            ...note,
+            category_id: targetCategory,
+            order: orderMap.get(note.id) ?? 0,
+          };
+        }
+        const newOrder = orderMap.get(note.id);
+        if (newOrder === undefined || (note.order ?? 0) === newOrder) {
+          return note;
+        }
+        return { ...note, order: newOrder };
+      });
+    });
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (recording) {
@@ -338,6 +665,7 @@ export default function App() {
         return;
       }
       if (event.key === "Escape") {
+        if (document.querySelector(".ctx-menu")) return;
         if (settingsOpen) {
           setSettingsOpen(false);
           return;
@@ -385,6 +713,20 @@ export default function App() {
 
   return (
     <div className="shell">
+      {RESIZE_HANDLES.map((handle) => (
+        <div
+          key={handle.dir}
+          className={`resize-handle ${handle.className}`}
+          onPointerDown={(event) => {
+            if (event.button !== 0) return;
+            if (!("__TAURI_INTERNALS__" in window)) return;
+            event.preventDefault();
+            void getCurrentWindow()
+              .startResizeDragging(handle.dir)
+              .catch(() => undefined);
+          }}
+        />
+      ))}
       <div className="frame">
         <div className="frame-inner">
           <header className="titlebar" data-tauri-drag-region>
@@ -484,6 +826,27 @@ export default function App() {
                 若热键被其他程序占用，请先修改或关闭占用它的程序，再回到这里重新设置。
               </p>
               <div className="settings-divider" />
+              <div className="settings-row">
+                <div>
+                  <span className="settings-title">侧栏模式</span>
+                  <span className="settings-desc">左侧区域的展示方式</span>
+                </div>
+                <div className="view-mode-switch" role="tablist" aria-label="侧栏模式">
+                  <button
+                    className={viewMode === "list" ? "active" : ""}
+                    onClick={() => void changeViewMode("list")}
+                  >
+                    列表
+                  </button>
+                  <button
+                    className={viewMode === "category" ? "active" : ""}
+                    onClick={() => void changeViewMode("category")}
+                  >
+                    分类
+                  </button>
+                </div>
+              </div>
+              <div className="settings-divider" />
               <div className="settings-row settings-row-data">
                 <div>
                   <span className="settings-title">数据存放位置</span>
@@ -559,7 +922,7 @@ export default function App() {
                   </label>
                   <button
                     className="add-btn"
-                    onClick={createNote}
+                    onClick={() => createNote()}
                     title="新建笔记 (Ctrl+N)"
                     aria-label="新建笔记"
                   >
@@ -567,51 +930,85 @@ export default function App() {
                   </button>
                 </div>
 
-                <div className="segmented" role="tablist" aria-label="筛选">
-                  <button
-                    className={filter === "all" ? "active" : ""}
-                    onClick={() => setFilter("all")}
-                  >
-                    全部
-                  </button>
-                  <button
-                    className={filter === "pinned" ? "active" : ""}
-                    onClick={() => setFilter("pinned")}
-                  >
-                    置顶
-                  </button>
-                </div>
-
-                <div className="note-list">
-                  {visibleNotes.map((note) => (
-                    <button
-                      key={note.id}
-                      className={`note-item${note.id === selectedId ? " active" : ""}`}
-                      onClick={() => {
-                        setSelectedId(note.id);
-                        setConfirmDelete(false);
-                      }}
-                    >
-                      <div className="note-item-title">
-                        {note.pinned && (
-                          <span className="pin-dot">
-                            <PinIcon size={11} />
-                          </span>
-                        )}
-                        <span>{note.title.trim() || "无标题"}</span>
-                      </div>
-                      <div className="note-item-snippet">{snippetOf(note)}</div>
-                      <div className="note-item-meta">
-                        <span>{formatTime(note.updated_at)}</span>
-                      </div>
-                    </button>
-                  ))}
-                  {visibleNotes.length === 0 && (
-                    <div className="list-empty">
-                      {notes.length === 0 ? "还没有笔记" : "没有找到匹配的笔记"}
+                {viewMode === "category" ? (
+                  <CategoryTree
+                    notes={notes}
+                    categories={categories}
+                    selectedId={selectedId}
+                    query={query}
+                    clipboard={clipboard}
+                    onSelect={(id) => {
+                      setSelectedId(id);
+                      setConfirmDelete(false);
+                    }}
+                    onCreateNote={(categoryId) => createNote(categoryId)}
+                    onCreateCategory={createCategory}
+                    onRenameCategory={renameCategory}
+                    onDeleteCategory={deleteCategory}
+                    onDeleteNote={requestDeleteNote}
+                    onCopyNote={copyNoteToClipboard}
+                    onCutNote={cutNoteToClipboard}
+                    onPasteToCategory={pasteToCategory}
+                    onCopyNotePath={(id) => void copyNotePath(id)}
+                    onMoveNote={moveNote}
+                    onReorderCategories={reorderCategories}
+                  />
+                ) : (
+                  <>
+                    <div className="segmented" role="tablist" aria-label="筛选">
+                      <button
+                        className={filter === "all" ? "active" : ""}
+                        onClick={() => setFilter("all")}
+                      >
+                        全部
+                      </button>
+                      <button
+                        className={filter === "pinned" ? "active" : ""}
+                        onClick={() => setFilter("pinned")}
+                      >
+                        置顶
+                      </button>
                     </div>
-                  )}
-                </div>
+
+                    <div className="note-list">
+                      {visibleNotes.map((note) => (
+                        <button
+                          key={note.id}
+                          className={`note-item${note.id === selectedId ? " active" : ""}`}
+                          onClick={() => {
+                            setSelectedId(note.id);
+                            setConfirmDelete(false);
+                          }}
+                        >
+                          <div className="note-item-title">
+                            {note.pinned && (
+                              <span className="pin-dot">
+                                <PinIcon size={11} />
+                              </span>
+                            )}
+                            <span>{titlePreview(note)}</span>
+                          </div>
+                          <div className="note-item-snippet">
+                            {snippetOf(note)}
+                          </div>
+                          <div className="note-item-meta">
+                            <span>{formatTime(note.updated_at)}</span>
+                            <span className="note-category">
+                              {categoryLabelOf(note)}
+                            </span>
+                          </div>
+                        </button>
+                      ))}
+                      {visibleNotes.length === 0 && (
+                        <div className="list-empty">
+                          {notes.length === 0
+                            ? "还没有笔记"
+                            : "没有找到匹配的笔记"}
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
 
                 <div className="sidebar-foot">
                   <span>共 {notes.length} 条</span>
@@ -706,7 +1103,7 @@ export default function App() {
                         : "从左侧列表选择一条笔记，或新建一条。"}
                     </p>
                     {notes.length === 0 && (
-                      <button className="primary" onClick={createNote}>
+                      <button className="primary" onClick={() => createNote()}>
                         <PlusIcon size={14} />
                         新建笔记
                       </button>
@@ -718,6 +1115,11 @@ export default function App() {
           )}
         </div>
       </div>
+      {toast && (
+        <div className="toast" role="status">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }

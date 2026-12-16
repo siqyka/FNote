@@ -1,7 +1,13 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
-import type { DataDirInfo, HotkeyState, Note } from "../types";
+import type {
+  Category,
+  DataDirInfo,
+  HotkeyState,
+  Note,
+  ViewMode,
+} from "../types";
 
 /**
  * When the UI is opened in a plain browser (`npm run dev` without Tauri) we
@@ -11,6 +17,21 @@ const isTauriRuntime =
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
 const LOCAL_KEY = "fnote.notes";
+const LOCAL_CATEGORIES_KEY = "fnote.categories";
+const LOCAL_VIEW_MODE_KEY = "fnote.viewmode";
+
+function normalizeNote(raw: Partial<Note>): Note {
+  return {
+    id: String(raw.id ?? ""),
+    title: String(raw.title ?? ""),
+    body: String(raw.body ?? ""),
+    pinned: Boolean(raw.pinned),
+    created_at: Number(raw.created_at ?? 0),
+    updated_at: Number(raw.updated_at ?? 0),
+    category_id: typeof raw.category_id === "string" ? raw.category_id : null,
+    order: typeof raw.order === "number" ? raw.order : 0,
+  };
+}
 
 /** Sample content for UI preview in a plain browser (`/?demo=1`). */
 function demoNotes(): Note[] {
@@ -24,6 +45,8 @@ function demoNotes(): Note[] {
       pinned: true,
       created_at: now - 30 * minute,
       updated_at: now - 2 * minute,
+      category_id: null,
+      order: 0,
     },
     {
       id: "demo-todo",
@@ -32,6 +55,8 @@ function demoNotes(): Note[] {
       pinned: false,
       created_at: now - 3 * 60 * minute,
       updated_at: now - 12 * minute,
+      category_id: null,
+      order: 1,
     },
     {
       id: "demo-idea",
@@ -40,6 +65,8 @@ function demoNotes(): Note[] {
       pinned: false,
       created_at: now - 26 * 60 * minute,
       updated_at: now - 26 * 60 * minute,
+      category_id: null,
+      order: 2,
     },
     {
       id: "demo-reading",
@@ -48,13 +75,16 @@ function demoNotes(): Note[] {
       pinned: false,
       created_at: now - 3 * 24 * 60 * minute,
       updated_at: now - 3 * 24 * 60 * minute,
+      category_id: null,
+      order: 3,
     },
   ];
 }
 
 export async function loadNotes(): Promise<Note[]> {
   if (isTauriRuntime) {
-    return invoke<Note[]>("load_notes");
+    const list = await invoke<Note[]>("load_notes");
+    return list.map(normalizeNote);
   }
   const raw = window.localStorage.getItem(LOCAL_KEY);
   if (!raw) {
@@ -64,8 +94,8 @@ export async function loadNotes(): Promise<Note[]> {
     return [];
   }
   try {
-    const parsed = JSON.parse(raw) as Note[];
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed = JSON.parse(raw) as Partial<Note>[];
+    return Array.isArray(parsed) ? parsed.map(normalizeNote) : [];
   } catch {
     return [];
   }
@@ -77,6 +107,72 @@ export async function saveNotes(notes: Note[]): Promise<void> {
     return;
   }
   window.localStorage.setItem(LOCAL_KEY, JSON.stringify(notes));
+}
+
+export async function loadCategories(): Promise<Category[]> {
+  if (isTauriRuntime) {
+    return invoke<Category[]>("load_categories");
+  }
+  const raw = window.localStorage.getItem(LOCAL_CATEGORIES_KEY);
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as Category[];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveCategories(categories: Category[]): Promise<void> {
+  if (isTauriRuntime) {
+    await invoke<void>("save_categories", { categories });
+    return;
+  }
+  window.localStorage.setItem(LOCAL_CATEGORIES_KEY, JSON.stringify(categories));
+}
+
+export async function getViewMode(): Promise<ViewMode> {
+  if (isTauriRuntime) {
+    const mode = await invoke<string>("view_mode");
+    return mode === "category" ? "category" : "list";
+  }
+  return window.localStorage.getItem(LOCAL_VIEW_MODE_KEY) === "category"
+    ? "category"
+    : "list";
+}
+
+export async function setViewMode(mode: ViewMode): Promise<ViewMode> {
+  if (isTauriRuntime) {
+    const saved = await invoke<string>("set_view_mode", { mode });
+    return saved === "category" ? "category" : "list";
+  }
+  window.localStorage.setItem(LOCAL_VIEW_MODE_KEY, mode);
+  return mode;
+}
+
+export async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // fall through to the legacy path below
+  }
+  try {
+    const area = document.createElement("textarea");
+    area.value = text;
+    area.style.position = "fixed";
+    area.style.opacity = "0";
+    document.body.appendChild(area);
+    area.focus();
+    area.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(area);
+    return ok;
+  } catch {
+    return false;
+  }
 }
 
 export async function getHotkeyState(): Promise<HotkeyState> {

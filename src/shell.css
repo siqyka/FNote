@@ -2,18 +2,12 @@
 
 .shell {
   height: 100%;
-  padding: 12px;
 }
 
 .frame {
   height: 100%;
-  padding: 1px;
-  border-radius: 22px;
-  background: linear-gradient(
-    135deg,
-    rgba(255, 255, 255, 0.95),
-    rgba(255, 255, 255, 0.5)
-  );
+  overflow: hidden;
+  border-radius: 21px;
 }
 
 .frame-inner {
@@ -153,7 +147,6 @@
   flex: 1;
   gap: 12px;
   min-height: 0;
-  padding: 0 12px 12px;
 }
 
 .sidebar {

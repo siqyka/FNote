@@ -13,8 +13,6 @@
   --accent-soft: rgba(108, 92, 231, 0.1);
   --danger: #e5484d;
   --ok: #30a46c;
-  --shadow-frame: 0 18px 50px -18px rgba(44, 38, 92, 0.35),
-    0 4px 14px -6px rgba(44, 38, 92, 0.12);
 }
 
 * {

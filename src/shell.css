@@ -14,7 +14,6 @@
     rgba(255, 255, 255, 0.95),
     rgba(255, 255, 255, 0.5)
   );
-  box-shadow: var(--shadow-frame);
 }
 
 .frame-inner {

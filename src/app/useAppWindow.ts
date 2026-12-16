@@ -1,6 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Dispatch, SetStateAction } from "react";
-import { hideMainWindow, onNewNote } from "./runtime-api";
+import {
+  hideMainWindow,
+  isMainWindowMaximized,
+  isMainWindowMinimized,
+  onNewNote,
+  onWindowResized,
+  saveWindowSize,
+} from "./runtime-api";
 
 type ResizeDir =
   | "East"
@@ -156,18 +163,59 @@ export function useAppWindow({
 
   useEffect(() => {
     const onContextMenu = (event: MouseEvent) => {
-      const target = event.target;
-      if (!(target instanceof Element)) {
-        event.preventDefault();
-        return;
-      }
-      if (target.closest(".tree")) return;
-      if (target.closest("textarea.editor-body, input.title-input")) return;
       event.preventDefault();
     };
     document.addEventListener("contextmenu", onContextMenu, true);
     return () =>
       document.removeEventListener("contextmenu", onContextMenu, true);
+  }, []);
+
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    let timer: number | null = null;
+    let pending: { width: number; height: number } | null = null;
+
+    const flush = async () => {
+      timer = null;
+      if (disposed || !pending) return;
+      const { width, height } = pending;
+      pending = null;
+      if (width < 200 || height < 200) return;
+      try {
+        const [maximized, minimized] = await Promise.all([
+          isMainWindowMaximized(),
+          isMainWindowMinimized(),
+        ]);
+        if (disposed || maximized || minimized) return;
+        await saveWindowSize(width, height);
+      } catch (err) {
+        console.error("save_window_size failed", err);
+      }
+    };
+
+    void onWindowResized((width, height) => {
+      if (disposed) return;
+      pending = { width, height };
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        void flush();
+      }, 300);
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch((err) => {
+        console.error("listen window resized failed", err);
+      });
+
+    return () => {
+      disposed = true;
+      if (timer !== null) window.clearTimeout(timer);
+      unlisten?.();
+    };
   }, []);
 
   return {

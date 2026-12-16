@@ -1,5 +1,5 @@
 use tauri::{
-    AppHandle, Emitter, Manager, State, WindowEvent,
+    AppHandle, Emitter, Manager, PhysicalSize, Size, State, WindowEvent,
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
 };
@@ -10,8 +10,9 @@ use crate::categories::{
     __tauri_command_name_save_categories, load_categories, save_categories,
 };
 use crate::config::{
-    __cmd__set_view_mode, __cmd__view_mode, __tauri_command_name_set_view_mode,
-    __tauri_command_name_view_mode, load_config, set_view_mode, view_mode,
+    __cmd__set_view_mode, __cmd__set_window_size, __cmd__view_mode,
+    __tauri_command_name_set_view_mode, __tauri_command_name_set_window_size,
+    __tauri_command_name_view_mode, load_config, set_view_mode, set_window_size, view_mode,
 };
 use crate::datadir::{
     __cmd__data_dir_info, __cmd__set_data_dir, __tauri_command_name_data_dir_info,
@@ -116,6 +117,7 @@ pub fn run() {
             save_categories,
             view_mode,
             set_view_mode,
+            set_window_size,
             confirm_quit,
             frontend_ready,
             note_txt_path
@@ -199,6 +201,14 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            if let (Some(width), Some(height)) = (config.window_width, config.window_height) {
+                if (200..=10000).contains(&width) && (200..=10000).contains(&height) {
+                    if let Some(window) = handle.get_webview_window("main") {
+                        let _ =
+                            window.set_size(Size::Physical(PhysicalSize::new(width, height)));
+                    }
+                }
+            }
             show_main_window(&handle);
             Ok(())
         })

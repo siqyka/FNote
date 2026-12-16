@@ -18,6 +18,10 @@ import {
   useCategoriesPersistence,
 } from "./categories/useCategories";
 import { useNoteClipboard } from "./clipboard/useNoteClipboard";
+import {
+  copyTextToClipboard,
+  readTextFromClipboard,
+} from "./clipboard/api";
 import { useInitialLoad } from "./composition/useInitialLoad";
 import {
   AlertIcon,
@@ -447,6 +451,10 @@ export default function App() {
                 onDeleteSelected={deleteSelected}
                 onCancelDelete={() => setConfirmDelete(false)}
                 onCreateNote={() => createNote()}
+                onWriteClipboard={copyTextToClipboard}
+                onReadClipboard={readTextFromClipboard}
+                onNotify={setToast}
+                onCtxMenuOpenChange={handleCtxMenuOpenChange}
               />
             </div>
           )}

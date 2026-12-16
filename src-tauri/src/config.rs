@@ -18,6 +18,10 @@ pub(crate) struct AppConfig {
     pub(crate) data_dir: Option<String>,
     #[serde(default = "default_view_mode")]
     pub(crate) view_mode: String,
+    #[serde(default)]
+    pub(crate) window_width: Option<u32>,
+    #[serde(default)]
+    pub(crate) window_height: Option<u32>,
 }
 
 impl Default for AppConfig {
@@ -26,6 +30,8 @@ impl Default for AppConfig {
             hotkey: default_hotkey(),
             data_dir: None,
             view_mode: default_view_mode(),
+            window_width: None,
+            window_height: None,
         }
     }
 }
@@ -92,4 +98,18 @@ pub(crate) fn set_view_mode(app: AppHandle, mode: String) -> Result<String, Stri
     config.view_mode = normalized.to_string();
     save_config(&app, &config)?;
     Ok(normalized.to_string())
+}
+
+#[tauri::command]
+pub(crate) fn set_window_size(app: AppHandle, width: u32, height: u32) -> Result<(), String> {
+    if !(200..=10000).contains(&width) || !(200..=10000).contains(&height) {
+        return Ok(());
+    }
+    let mut config = load_config(&app);
+    if config.window_width == Some(width) && config.window_height == Some(height) {
+        return Ok(());
+    }
+    config.window_width = Some(width);
+    config.window_height = Some(height);
+    save_config(&app, &config)
 }

@@ -1,4 +1,4 @@
-import { writeText } from "@tauri-apps/plugin-clipboard-manager";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { isTauriRuntime } from "../lib/runtime";
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
@@ -42,4 +42,25 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+export async function readTextFromClipboard(): Promise<string> {
+  if (isTauriRuntime) {
+    for (let attempt = 0; attempt < 4; attempt += 1) {
+      try {
+        return await readText();
+      } catch {
+        if (attempt < 3) {
+          await new Promise((resolve) =>
+            window.setTimeout(resolve, 120 * (attempt + 1)),
+          );
+        }
+      }
+    }
+    throw new Error("无法读取剪贴板");
+  }
+  if (navigator.clipboard?.readText) {
+    return navigator.clipboard.readText();
+  }
+  return "";
 }

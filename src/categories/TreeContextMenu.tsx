@@ -1,4 +1,5 @@
 import { createPortal } from "react-dom";
+import "../lib/context-menu.css";
 import type { Category, NoteClipboard } from "./types";
 
 export type MenuState =

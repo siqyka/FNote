@@ -33,8 +33,6 @@
 
 分类数据：`%APPDATA%\fnote\categories.json`（覆盖旧文件时保留 `categories.json.bak`）。笔记分类与手动顺序保存在 `notes.json` 的 `category_id`、`order` 字段里。
 
-早期版本的默认目录是 `%APPDATA%\com.siqyka.fnote`，首次启动新版本时会自动把其中的笔记与配置复制到 `%APPDATA%\fnote`（不覆盖新目录里已有的文件）。
-
 可以在右上角「设置 → 数据存放位置 → 更改…」中选择其它文件夹。切换时：
 
 - 目标文件夹里还没有笔记文件时，会把当前笔记复制过去，之后读写都指向新位置；
@@ -60,6 +58,8 @@ npm run dev
 
 ## 构建
 
+### 云端构建（GitHub Actions）
+
 推送到 `main` 后由 GitHub Actions 在 `windows-latest` 上自动构建，无需本地安装 Rust / MSVC。构建完成后在仓库的 **Actions → 最新一次 build → Artifacts → FNote-windows-x64** 下载：
 
 - `fnote.exe`：便携版（目标机器需有 WebView2，Windows 11 自带）
@@ -67,13 +67,25 @@ npm run dev
 
 > 如果 GitHub 页面直接触发下载时提示被拦截，可改用 GitHub CLI：`gh run download -R siqyka/FNote`
 
-本地构建（已安装工具链时）：
+### 本地构建（Windows）
+
+适合不想推送代码或需要离线打包时。前置条件：
+
+- Node.js 22.12 或更高版本
+- Rust 工具链 `stable-x86_64-pc-windows-msvc`（`rustup default stable-msvc` 或 `rustup target add x86_64-pc-windows-msvc`）
+- Visual Studio Build Tools，勾选「使用 C++ 的桌面开发」工作负载（提供 MSVC 链接器与 Windows SDK）
+- WebView2 Runtime（Windows 11 自带；Windows 10 可从微软官网安装）
+
+在仓库根目录执行：
 
 ```bash
+npm ci
 npm run tauri build
 ```
 
-## 已知说明
+构建产物：
 
-- `Alt + Space` 常被其他程序占用：**飞书桌面端的「桌面启动器」默认就是 `Alt + Space`**，PowerToys Run 等启动器也会使用它。注册失败时 FNote 会在窗口顶部显示提示，此时仍可通过托盘图标打开；你可以在占用它的程序里修改 / 关闭快捷键，或在 FNote 右上角「设置」里换成其它组合键（如 `Ctrl + Space`）。
-- 关闭 / 最小化按钮只是隐藏到托盘，真正退出请使用托盘右键菜单中的“退出 FNote”。
+- `src-tauri/target/release/fnote.exe`：便携版
+- `src-tauri/target/release/bundle/nsis/FNote_0.1.0_x64-setup.exe`：NSIS 安装包
+
+只想本地调试运行而不打包时用 `npm run tauri dev`（见上文「开发」）。

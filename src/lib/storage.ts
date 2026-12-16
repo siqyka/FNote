@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { writeText } from "@tauri-apps/plugin-clipboard-manager";
 import { open } from "@tauri-apps/plugin-dialog";
 import type {
   Category,
@@ -151,6 +152,14 @@ export async function setViewMode(mode: ViewMode): Promise<ViewMode> {
 }
 
 export async function copyTextToClipboard(text: string): Promise<boolean> {
+  if (isTauriRuntime) {
+    try {
+      await writeText(text);
+      return true;
+    } catch {
+      // fall through to the browser fallbacks below
+    }
+  }
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);

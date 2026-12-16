@@ -6,7 +6,7 @@
 
 ## 下载
 
-[前往 GitHub Releases 下载最新版本（Windows x64）](https://github.com/siqyka/FNote/releases/latest)
+[前往 GitHub Releases 下载最新版本（Windows x64）](../../releases/latest)
 
 - `fnote.exe`：便携版（需要 WebView2 Runtime，Windows 11 自带）
 - `FNote_0.1.0_x64-setup.exe`：NSIS 安装包

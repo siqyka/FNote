@@ -71,24 +71,86 @@ pub(crate) fn notes_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(resolve_data_dir(app)?.join("notes"))
 }
 
-pub(crate) fn note_txt_file(dir: &Path, id: &str) -> Result<PathBuf, String> {
-    fn is_reserved_windows_name(id: &str) -> bool {
-        let stem = id.split('.').next().unwrap_or(id).to_ascii_uppercase();
-        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-            || (stem.len() == 4
-                && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                && matches!(stem.as_bytes()[3], b'1'..=b'9'))
-    }
-    if id.is_empty()
-        || id.chars().count() > 100
-        || !id
+fn legacy_note_path(dir: &Path, id: &str) -> Option<PathBuf> {
+    let valid = !id.is_empty()
+        && id.chars().count() <= 100
+        && id
             .chars()
-            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_')
-        || is_reserved_windows_name(id)
-    {
-        return Err(format!("无效的笔记 ID: {id}"));
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_');
+    valid.then(|| dir.join(format!("{id}.txt")))
+}
+
+/// Stable 8-hex-digit short id derived from the full note id.
+fn short_id(id: &str) -> String {
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for byte in id.as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
     }
-    Ok(dir.join(format!("{id}.txt")))
+    format!("{:08x}", hash as u32)
+}
+
+fn sanitize_title(title: &str) -> String {
+    let cleaned: String = title
+        .chars()
+        .map(|ch| match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
+            ch if ch.is_control() => '_',
+            ch => ch,
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_end_matches(['.', ' ']);
+    let shortened: String = trimmed.chars().take(60).collect();
+    let final_title = shortened.trim().trim_end_matches(['.', ' ']);
+    if final_title.is_empty() {
+        "无标题".to_string()
+    } else {
+        final_title.to_string()
+    }
+}
+
+fn note_file_name(title: &str, id: &str) -> String {
+    format!("{}__{}.txt", sanitize_title(title), short_id(id))
+}
+
+/// Locate the TXT of a note: current title name, legacy `<id>.txt`, or any
+/// file carrying this note's short-id suffix (old title after a rename).
+fn find_note_txt(dir: &Path, title: &str, id: &str) -> Option<PathBuf> {
+    let desired = dir.join(note_file_name(title, id));
+    if desired.exists() {
+        return Some(desired);
+    }
+    if let Some(legacy) = legacy_note_path(dir, id) {
+        if legacy.exists() {
+            return Some(legacy);
+        }
+    }
+    let suffix = format!("__{}.txt", short_id(id));
+    let entries = fs::read_dir(dir).ok()?;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if name.ends_with(&suffix) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn ensure_note_txt_name(dir: &Path, title: &str, id: &str) -> Result<PathBuf, String> {
+    let desired = dir.join(note_file_name(title, id));
+    let Some(existing) = find_note_txt(dir, title, id) else {
+        return Ok(desired);
+    };
+    if existing == desired {
+        return Ok(desired);
+    }
+    fs::rename(&existing, &desired)
+        .map_err(|err| format!("重命名笔记正文文件失败 ({}): {err}", existing.display()))?;
+    Ok(desired)
 }
 
 fn write_text_file(path: &Path, content: &str) -> Result<(), String> {
@@ -148,13 +210,6 @@ pub(crate) fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
     let mut cache = HashMap::new();
     let mut seen_ids = HashSet::new();
     for mut note in metadata {
-        let txt = match note_txt_file(&dir, &note.id) {
-            Ok(txt) => txt,
-            Err(err) => {
-                eprintln!("跳过无效笔记 ID: {err}");
-                continue;
-            }
-        };
         if !seen_ids.insert(note.id.to_ascii_lowercase()) {
             eprintln!(
                 "发现重复的笔记 ID（不区分大小写），已保留首条并忽略: {}",
@@ -162,6 +217,18 @@ pub(crate) fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
             );
             continue;
         }
+        let desired = dir.join(note_file_name(&note.title, &note.id));
+        let txt = match find_note_txt(&dir, &note.title, &note.id) {
+            Some(existing) if existing != desired => match fs::rename(&existing, &desired) {
+                Ok(()) => desired,
+                Err(err) => {
+                    eprintln!("重命名笔记正文文件失败 ({}): {err}", existing.display());
+                    existing
+                }
+            },
+            Some(existing) => existing,
+            None => desired,
+        };
         if txt.exists() {
             note.body = fs::read_to_string(&txt).unwrap_or_else(|err| {
                 eprintln!("读取笔记正文失败 ({}): {err}", note.id);
@@ -202,6 +269,7 @@ fn cleanup_legacy_txt_backups(dir: &Path) {
 }
 
 fn warn_orphan_txt_files(dir: &Path, known_ids: &HashSet<String>) {
+    let known_shorts: HashSet<String> = known_ids.iter().map(|id| short_id(id)).collect();
     let Ok(entries) = fs::read_dir(dir) else {
         return;
     };
@@ -211,10 +279,18 @@ fn warn_orphan_txt_files(dir: &Path, known_ids: &HashSet<String>) {
         if !is_txt || !path.is_file() {
             continue;
         }
-        let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) else {
+        let Some(stem) = path
+            .file_stem()
+            .and_then(|stem| stem.to_str())
+            .map(str::to_lowercase)
+        else {
             continue;
         };
-        if !known_ids.contains(&stem.to_ascii_lowercase()) {
+        let known_legacy = known_ids.contains(&stem);
+        let known_new = stem
+            .rsplit_once("__")
+            .is_some_and(|(_, suffix)| known_shorts.contains(suffix));
+        if !known_legacy && !known_new {
             eprintln!(
                 "警告：发现没有对应笔记元数据的 TXT 文件: {}",
                 path.file_name()
@@ -242,14 +318,11 @@ pub(crate) fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String>
         let existing = read_metadata_notes(&path).unwrap_or_default();
         let mut map = HashMap::new();
         for note in existing {
-            if let Ok(txt) = note_txt_file(&dir, &note.id) {
-                let body = if txt.exists() {
-                    fs::read_to_string(&txt).unwrap_or(note.body)
-                } else {
-                    note.body
-                };
-                map.insert(note.id, body);
-            }
+            let body = match find_note_txt(&dir, &note.title, &note.id) {
+                Some(txt) => fs::read_to_string(&txt).unwrap_or(note.body),
+                None => note.body,
+            };
+            map.insert(note.id, body);
         }
         *cache_slot = Some(map);
     }
@@ -257,7 +330,7 @@ pub(crate) fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String>
         .as_mut()
         .ok_or_else(|| "笔记缓存不可用".to_string())?;
     for note in &notes {
-        let txt = note_txt_file(&dir, &note.id)?;
+        let txt = ensure_note_txt_name(&dir, &note.title, &note.id)?;
         let unchanged = cache
             .get(&note.id)
             .map(|previous| previous == &note.body)
@@ -280,17 +353,48 @@ pub(crate) fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String>
         .collect();
     for id in stale_ids {
         cache.remove(&id);
-        if let Ok(txt) = note_txt_file(&dir, &id) {
-            for stale in [txt, dir.join(format!("{id}.txt.bak"))] {
-                if let Err(err) = fs::remove_file(&stale) {
-                    if err.kind() != std::io::ErrorKind::NotFound {
-                        eprintln!("清理已删除笔记的正文文件失败 ({}): {err}", stale.display());
-                    }
-                }
-            }
-        }
+        remove_stale_note_files(&dir, &id);
     }
 
     write_metadata_notes(&path, &notes)?;
     Ok(())
+}
+
+fn remove_stale_note_files(dir: &Path, id: &str) {
+    let mut targets = Vec::new();
+    if let Some(legacy) = legacy_note_path(dir, id) {
+        targets.push(legacy);
+        targets.push(dir.join(format!("{id}.txt.bak")));
+    }
+    let txt_suffix = format!("__{}.txt", short_id(id));
+    let bak_suffix = format!("__{}.txt.bak", short_id(id));
+    if let Ok(entries) = fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let name = entry.file_name().to_string_lossy().to_lowercase();
+            if name.ends_with(&txt_suffix) || name.ends_with(&bak_suffix) {
+                targets.push(path);
+            }
+        }
+    }
+    for stale in targets {
+        if let Err(err) = fs::remove_file(&stale) {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                eprintln!("清理已删除笔记的正文文件失败 ({}): {err}", stale.display());
+            }
+        }
+    }
+}
+
+pub(crate) fn note_txt_path_for_id(app: &AppHandle, id: &str) -> Result<PathBuf, String> {
+    let dir = notes_dir(app)?;
+    let notes = read_metadata_notes(&notes_file(app)?)?;
+    let note = notes
+        .iter()
+        .find(|note| note.id == id)
+        .ok_or_else(|| "未找到对应的笔记".to_string())?;
+    Ok(dir.join(note_file_name(&note.title, &note.id)))
 }

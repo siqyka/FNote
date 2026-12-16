@@ -23,7 +23,7 @@ use crate::hotkey::{
 };
 use crate::notes::{
     __cmd__load_notes, __cmd__save_notes, __tauri_command_name_load_notes,
-    __tauri_command_name_save_notes, load_notes, note_txt_file, notes_dir, save_notes,
+    __tauri_command_name_save_notes, load_notes, note_txt_path_for_id, save_notes,
 };
 
 struct PendingNewNote(std::sync::atomic::AtomicBool);
@@ -72,8 +72,7 @@ fn frontend_ready(app: AppHandle, state: State<'_, PendingNewNote>) -> Result<()
 
 #[tauri::command]
 fn note_txt_path(app: AppHandle, id: String) -> Result<String, String> {
-    let dir = notes_dir(&app)?;
-    let path = note_txt_file(&dir, &id)?;
+    let path = note_txt_path_for_id(&app, &id)?;
     Ok(path.to_string_lossy().into_owned())
 }
 

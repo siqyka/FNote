@@ -1,4 +1,5 @@
 import "./editor.css";
+import { createPortal } from "react-dom";
 import {
   useEffect,
   useRef,
@@ -59,6 +60,11 @@ export function NoteEditor({
   const bodyRef = useRef<HTMLTextAreaElement>(null);
   const latestSelected = useRef(selected);
   latestSelected.current = selected;
+  const historyRef = useRef<{ noteId: string; title: string[]; body: string[] }>({
+    noteId: "",
+    title: [],
+    body: [],
+  });
   const [textMenu, setTextMenu] = useState<TextMenuState | null>(null);
 
   useEffect(() => {
@@ -74,6 +80,11 @@ export function NoteEditor({
 
   useEffect(() => {
     setTextMenu(null);
+    historyRef.current = {
+      noteId: selected?.id ?? "",
+      title: [],
+      body: [],
+    };
   }, [selected?.id]);
 
   useEffect(() => {
@@ -106,6 +117,36 @@ export function NoteEditor({
     return bodyRef.current;
   };
 
+  const pushHistory = (field: TextField, previous: string) => {
+    const note = latestSelected.current;
+    if (!note) return;
+    const history = historyRef.current;
+    if (history.noteId !== note.id) {
+      history.noteId = note.id;
+      history.title = [];
+      history.body = [];
+    }
+    const stack = field === "title" ? history.title : history.body;
+    if (stack[stack.length - 1] === previous) return;
+    stack.push(previous);
+    if (stack.length > 100) stack.shift();
+  };
+
+  const canUndo = (field: TextField) => {
+    const history = historyRef.current;
+    if (!selected || history.noteId !== selected.id) return false;
+    return (field === "title" ? history.title : history.body).length > 0;
+  };
+
+  const handleFieldChange = (field: TextField, value: string) => {
+    const current = latestSelected.current;
+    if (!current) return;
+    const previous = field === "title" ? current.title : current.body;
+    if (previous === value) return;
+    pushHistory(field, previous);
+    onUpdateSelected(field === "title" ? { title: value } : { body: value });
+  };
+
   const openTextMenu = (
     event: ReactMouseEvent<HTMLInputElement | HTMLTextAreaElement>,
     field: TextField,
@@ -133,7 +174,7 @@ export function NoteEditor({
   };
 
   const runTextAction = async (
-    action: "cut" | "copy" | "paste" | "selectAll",
+    action: "undo" | "copy" | "cut" | "paste" | "selectAll",
   ) => {
     if (!textMenu) return;
     const original = latestSelected.current;
@@ -143,6 +184,18 @@ export function NoteEditor({
     const initialValue = readValue(original);
     const start = Math.max(0, Math.min(textMenu.start, initialValue.length));
     const end = Math.max(start, Math.min(textMenu.end, initialValue.length));
+
+    if (action === "undo") {
+      const current = latestSelected.current;
+      if (!current) return;
+      const history = historyRef.current;
+      if (history.noteId !== current.id) return;
+      const stack = field === "title" ? history.title : history.body;
+      const previous = stack.pop();
+      if (previous === undefined) return;
+      updateFieldValue(field, previous, previous.length);
+      return;
+    }
 
     if (action === "selectAll") {
       const el = focusField(field);
@@ -170,6 +223,7 @@ export function NoteEditor({
       if (!current || current.id !== original.id) return;
       const value = readValue(current);
       if (value.slice(start, end) !== chosen) return;
+      pushHistory(field, value);
       updateFieldValue(field, value.slice(0, start) + value.slice(end), start);
       return;
     }
@@ -192,6 +246,7 @@ export function NoteEditor({
       clip = clip.slice(0, room);
       if (!clip) return;
     }
+    pushHistory(field, value);
     updateFieldValue(
       field,
       value.slice(0, start) + clip + value.slice(safeEnd),
@@ -202,14 +257,20 @@ export function NoteEditor({
   const textMenuItems: TextMenuItem[] = textMenu
     ? [
         {
-          label: "剪切",
-          disabled: textMenu.start >= textMenu.end,
-          action: () => void runTextAction("cut"),
+          label: "撤销",
+          disabled: !canUndo(textMenu.field),
+          action: () => void runTextAction("undo"),
         },
         {
           label: "复制",
+          separatorBefore: true,
           disabled: textMenu.start >= textMenu.end,
           action: () => void runTextAction("copy"),
+        },
+        {
+          label: "剪切",
+          disabled: textMenu.start >= textMenu.end,
+          action: () => void runTextAction("cut"),
         },
         {
           label: "粘贴",
@@ -217,6 +278,7 @@ export function NoteEditor({
         },
         {
           label: "全选",
+          separatorBefore: true,
           action: () => void runTextAction("selectAll"),
         },
       ]
@@ -233,7 +295,7 @@ export function NoteEditor({
                 className="title-input"
                 value={selected.title}
                 onChange={(event) =>
-                  onUpdateSelected({ title: event.target.value })
+                  handleFieldChange("title", event.target.value)
                 }
                 onContextMenu={(event) => openTextMenu(event, "title")}
                 placeholder="标题"
@@ -267,7 +329,7 @@ export function NoteEditor({
               className="editor-body"
               value={selected.body}
               onChange={(event) =>
-                onUpdateSelected({ body: event.target.value })
+                handleFieldChange("body", event.target.value)
               }
               onContextMenu={(event) => openTextMenu(event, "body")}
               placeholder="写点什么…"
@@ -275,19 +337,7 @@ export function NoteEditor({
             />
 
             <div className="editor-foot">
-              {confirmDelete ? (
-                <div className="confirm-delete">
-                  <span>删除这条笔记？</span>
-                  <button className="danger" onClick={onDeleteSelected}>
-                    删除
-                  </button>
-                  <button onClick={onCancelDelete}>
-                    取消
-                  </button>
-                </div>
-              ) : (
-                <span>更新于 {formatTime(selected.updated_at)}</span>
-              )}
+              <span>更新于 {formatTime(selected.updated_at)}</span>
               <span>{selected.body.length} 字符</span>
             </div>
           </>
@@ -321,6 +371,39 @@ export function NoteEditor({
           onDismiss={() => setTextMenu(null)}
         />
       )}
+      {confirmDelete &&
+        selected &&
+        createPortal(
+          <div
+            className="confirm-overlay"
+            onPointerDown={(event) => {
+              if (event.target === event.currentTarget) onCancelDelete();
+            }}
+          >
+            <div
+              className="confirm-dialog"
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="confirm-delete-title"
+            >
+              <h3 id="confirm-delete-title">删除这条笔记？</h3>
+              <p>「{selected.title.trim() || "无标题"}」删除后无法恢复。</p>
+              <div className="confirm-actions">
+                <button
+                  className="confirm-cancel"
+                  onClick={onCancelDelete}
+                  autoFocus
+                >
+                  取消
+                </button>
+                <button className="confirm-danger" onClick={onDeleteSelected}>
+                  删除
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body,
+        )}
     </>
   );
 }

@@ -1,3 +1,4 @@
+import { Fragment } from "react";
 import { createPortal } from "react-dom";
 import "../lib/context-menu.css";
 import type { Category, NoteClipboard } from "./types";
@@ -11,11 +12,13 @@ type MenuItem = {
   label: string;
   danger?: boolean;
   disabled?: boolean;
+  separatorBefore?: boolean;
   action: () => void;
 };
 
 const MENU_WIDTH = 150;
 const MENU_ITEM_HEIGHT = 30;
+const MENU_SEPARATOR_HEIGHT = 11;
 
 type Props = {
   menu: MenuState;
@@ -65,13 +68,14 @@ export function TreeContextMenu({
         action: () => onCutNote(noteId),
       },
       {
-        label: "删除",
-        danger: true,
-        action: () => onDeleteNote(noteId),
-      },
-      {
         label: "复制路径",
         action: () => onCopyNotePath(noteId),
+      },
+      {
+        label: "删除",
+        danger: true,
+        separatorBefore: true,
+        action: () => onDeleteNote(noteId),
       },
     ];
   } else if (menu.kind === "folder") {
@@ -96,6 +100,7 @@ export function TreeContextMenu({
       menuItems.push({
         label: "删除",
         danger: true,
+        separatorBefore: true,
         action: () => onDeleteCategory(categoryId),
       });
     }
@@ -119,7 +124,9 @@ export function TreeContextMenu({
     ];
   }
 
-  const menuHeight = menuItems.length * MENU_ITEM_HEIGHT + 12;
+  const separators = menuItems.filter((item) => item.separatorBefore).length;
+  const menuHeight =
+    menuItems.length * MENU_ITEM_HEIGHT + separators * MENU_SEPARATOR_HEIGHT + 12;
   const menuLeft = Math.min(
     menu.x,
     Math.max(8, window.innerWidth - MENU_WIDTH - 8),
@@ -140,21 +147,23 @@ export function TreeContextMenu({
       }}
     >
       {menuItems.map((item) => (
-        <button
-          key={item.label}
-          className={`ctx-item${item.danger ? " danger" : ""}`}
-          disabled={item.disabled}
-          onClick={() => {
-            onDismiss();
-            if (item.disabled) return;
-            item.action();
-            if (menu.kind === "folder") {
-              onExpandFolder(menu.categoryId);
-            }
-          }}
-        >
-          {item.label}
-        </button>
+        <Fragment key={item.label}>
+          {item.separatorBefore && <div className="ctx-separator" role="separator" />}
+          <button
+            className={`ctx-item${item.danger ? " danger" : ""}`}
+            disabled={item.disabled}
+            onClick={() => {
+              onDismiss();
+              if (item.disabled) return;
+              item.action();
+              if (menu.kind === "folder") {
+                onExpandFolder(menu.categoryId);
+              }
+            }}
+          >
+            {item.label}
+          </button>
+        </Fragment>
       ))}
     </div>,
     document.body,

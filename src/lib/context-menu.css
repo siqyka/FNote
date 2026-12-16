@@ -10,6 +10,12 @@
   box-shadow: 0 14px 34px -14px rgba(15, 23, 42, 0.4);
 }
 
+.ctx-separator {
+  height: 1px;
+  margin: 5px 4px;
+  background: rgba(15, 23, 42, 0.09);
+}
+
 .ctx-item {
   display: flex;
   align-items: center;

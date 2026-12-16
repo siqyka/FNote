@@ -1,9 +1,11 @@
 import { createPortal } from "react-dom";
+import { Fragment } from "react";
 import "../lib/context-menu.css";
 
 export type TextMenuItem = {
   label: string;
   disabled?: boolean;
+  separatorBefore?: boolean;
   action: () => void;
 };
 
@@ -16,9 +18,12 @@ type Props = {
 
 const MENU_WIDTH = 150;
 const MENU_ITEM_HEIGHT = 30;
+const MENU_SEPARATOR_HEIGHT = 11;
 
 export function TextContextMenu({ x, y, items, onDismiss }: Props) {
-  const menuHeight = items.length * MENU_ITEM_HEIGHT + 12;
+  const separators = items.filter((item) => item.separatorBefore).length;
+  const menuHeight =
+    items.length * MENU_ITEM_HEIGHT + separators * MENU_SEPARATOR_HEIGHT + 12;
   const menuLeft = Math.min(
     x,
     Math.max(8, window.innerWidth - MENU_WIDTH - 8),
@@ -39,18 +44,20 @@ export function TextContextMenu({ x, y, items, onDismiss }: Props) {
       }}
     >
       {items.map((item) => (
-        <button
-          key={item.label}
-          className="ctx-item"
-          disabled={item.disabled}
-          onClick={() => {
-            onDismiss();
-            if (item.disabled) return;
-            item.action();
-          }}
-        >
-          {item.label}
-        </button>
+        <Fragment key={item.label}>
+          {item.separatorBefore && <div className="ctx-separator" role="separator" />}
+          <button
+            className="ctx-item"
+            disabled={item.disabled}
+            onClick={() => {
+              onDismiss();
+              if (item.disabled) return;
+              item.action();
+            }}
+          >
+            {item.label}
+          </button>
+        </Fragment>
       ))}
     </div>,
     document.body,

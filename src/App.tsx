@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  getDataDirInfo,
   getHotkeyState,
   hideMainWindow,
   loadNotes,
   onNewNote,
+  pickDataDir,
   saveNotes,
+  setDataDir as setDataDirConfig,
   setHotkey,
 } from "./lib/storage";
 import type { Note } from "./types";
@@ -123,9 +126,16 @@ export default function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [recording, setRecording] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [dataDir, setDataDir] = useState("");
+  const [dataDirIsDefault, setDataDirIsDefault] = useState(true);
+  const [dataDirError, setDataDirError] = useState<string | null>(null);
+  const [dataDirNotice, setDataDirNotice] = useState<string | null>(null);
+  const [dataDirBusy, setDataDirBusy] = useState(false);
 
   const titleRef = useRef<HTMLInputElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const settingsRef = useRef<HTMLDivElement>(null);
+  const settingsBtnRef = useRef<HTMLButtonElement>(null);
   const skipPersist = useRef(false);
   const saveChain = useRef<Promise<void>>(Promise.resolve());
   const pendingSaves = useRef(0);
@@ -134,9 +144,10 @@ export default function App() {
     let cancelled = false;
     (async () => {
       try {
-        const [loadedNotes, hotkeyInfo] = await Promise.all([
+        const [loadedNotes, hotkeyInfo, dirInfo] = await Promise.all([
           loadNotes(),
           getHotkeyState(),
+          getDataDirInfo(),
         ]);
         if (cancelled) return;
         const sorted = sortNotes(loadedNotes);
@@ -145,6 +156,8 @@ export default function App() {
         setSelectedId(sorted[0]?.id ?? null);
         setHotkeyValue(hotkeyInfo.hotkey);
         setHotkeyError(hotkeyInfo.error);
+        setDataDir(dirInfo.dir);
+        setDataDirIsDefault(dirInfo.is_default);
         setSaveState("saved");
         setLoaded(true);
       } catch (err) {
@@ -275,6 +288,40 @@ export default function App() {
     }
   }, []);
 
+  const applyDataDir = useCallback(async (path: string | null) => {
+    setDataDirError(null);
+    setDataDirNotice(null);
+    setDataDirBusy(true);
+    try {
+      await saveChain.current.catch(() => undefined);
+      const info = await setDataDirConfig(path);
+      setDataDir(info.dir);
+      setDataDirIsDefault(info.is_default);
+      setDataDirNotice(info.notice ?? null);
+      const fresh = sortNotes(await loadNotes());
+      skipPersist.current = true;
+      setNotes(fresh);
+      setSelectedId(fresh[0]?.id ?? null);
+      setConfirmDelete(false);
+      setSaveState("saved");
+    } catch (err) {
+      setDataDirError(String(err));
+    } finally {
+      setDataDirBusy(false);
+    }
+  }, []);
+
+  const chooseDataDir = useCallback(async () => {
+    setDataDirError(null);
+    setDataDirNotice(null);
+    try {
+      const picked = await pickDataDir(dataDir);
+      if (picked) await applyDataDir(picked);
+    } catch (err) {
+      setDataDirError(String(err));
+    }
+  }, [applyDataDir, dataDir]);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (recording) {
@@ -321,6 +368,21 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [confirmDelete, query, createNote, recording, settingsOpen, applyHotkey]);
 
+  useEffect(() => {
+    if (!settingsOpen) return;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (!target) return;
+      if (settingsRef.current?.contains(target)) return;
+      if (settingsBtnRef.current?.contains(target)) return;
+      setSettingsOpen(false);
+      setRecording(false);
+    };
+    document.addEventListener("pointerdown", onPointerDown, true);
+    return () =>
+      document.removeEventListener("pointerdown", onPointerDown, true);
+  }, [settingsOpen]);
+
   return (
     <div className="shell">
       <div className="frame">
@@ -343,6 +405,7 @@ export default function App() {
               <span>显示 / 隐藏</span>
             </div>
             <button
+              ref={settingsBtnRef}
               className={`win-btn${settingsOpen ? " active" : ""}`}
               onClick={() => {
                 setSettingsOpen((open) => !open);
@@ -372,7 +435,7 @@ export default function App() {
           </header>
 
           {settingsOpen && (
-            <div className="settings-panel">
+            <div className="settings-panel" ref={settingsRef}>
               <div className="settings-head">
                 <span>设置</span>
                 <button
@@ -420,6 +483,42 @@ export default function App() {
               <p className="settings-tip">
                 若热键被其他程序占用，请先修改或关闭占用它的程序，再回到这里重新设置。
               </p>
+              <div className="settings-divider" />
+              <div className="settings-row settings-row-data">
+                <div>
+                  <span className="settings-title">数据存放位置</span>
+                  <span className="settings-desc">笔记与备份所在的文件夹</span>
+                </div>
+                <button
+                  className="ghost-btn"
+                  onClick={() => void chooseDataDir()}
+                  disabled={dataDirBusy}
+                >
+                  {dataDirBusy ? "设置中…" : "更改…"}
+                </button>
+              </div>
+              <div className="data-path" title={dataDir}>
+                {dataDir || "读取中…"}
+              </div>
+              {!dataDirIsDefault && (
+                <button
+                  className="link-btn"
+                  onClick={() => void applyDataDir(null)}
+                  disabled={dataDirBusy}
+                >
+                  恢复默认位置
+                </button>
+              )}
+              {dataDirError && (
+                <div className="settings-error" role="alert">
+                  {dataDirError}
+                </div>
+              )}
+              {dataDirNotice && (
+                <p className="settings-tip" role="status">
+                  {dataDirNotice}
+                </p>
+              )}
             </div>
           )}
 

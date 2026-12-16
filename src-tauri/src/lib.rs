@@ -1,6 +1,6 @@
 use std::{
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
 
@@ -33,12 +33,15 @@ struct Note {
 struct AppConfig {
     #[serde(default = "default_hotkey")]
     hotkey: String,
+    #[serde(default)]
+    data_dir: Option<String>,
 }
 
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             hotkey: default_hotkey(),
+            data_dir: None,
         }
     }
 }
@@ -48,6 +51,16 @@ struct HotkeyState {
     hotkey: String,
     error: Option<String>,
 }
+
+#[derive(Debug, Clone, Serialize)]
+struct DataDirInfo {
+    dir: String,
+    is_default: bool,
+    notice: Option<String>,
+}
+
+/// Serializes note file access and data-directory switches.
+static NOTES_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone)]
 struct HotkeyRuntime {
@@ -84,20 +97,52 @@ fn toggle_main_window(app: &AppHandle) {
     }
 }
 
-fn data_file(app: &AppHandle, name: &str) -> Result<PathBuf, String> {
-    let dir = app
+fn default_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    app
         .path()
-        .app_data_dir()
-        .map_err(|err| format!("无法定位数据目录: {err}"))?;
-    Ok(dir.join(name))
+        .data_dir()
+        .map(|dir| dir.join("fnote"))
+        .map_err(|err| format!("无法定位数据目录: {err}"))
+}
+
+/// Earlier builds stored notes and config under `%APPDATA%\com.siqyka.fnote`.
+/// Copy them into the new `%APPDATA%\fnote` folder once, without overwriting
+/// anything the user already has there.
+fn migrate_legacy_data(app: &AppHandle) {
+    let Ok(new_dir) = default_data_dir(app) else {
+        return;
+    };
+    let Ok(base) = app.path().data_dir() else {
+        return;
+    };
+    let old_dir = base.join("com.siqyka.fnote");
+    if old_dir == new_dir || !old_dir.exists() {
+        return;
+    }
+    let _ = fs::create_dir_all(&new_dir);
+    for name in ["notes.json", "notes.json.bak", "config.json"] {
+        let from = old_dir.join(name);
+        let to = new_dir.join(name);
+        if from.exists() && !to.exists() {
+            let _ = fs::copy(&from, &to);
+        }
+    }
+}
+
+fn resolve_data_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    let config = load_config(app);
+    match config.data_dir {
+        Some(dir) if !dir.trim().is_empty() => Ok(PathBuf::from(dir.trim())),
+        _ => default_data_dir(app),
+    }
 }
 
 fn notes_file(app: &AppHandle) -> Result<PathBuf, String> {
-    data_file(app, "notes.json")
+    Ok(resolve_data_dir(app)?.join("notes.json"))
 }
 
 fn config_file(app: &AppHandle) -> Result<PathBuf, String> {
-    data_file(app, "config.json")
+    Ok(default_data_dir(app)?.join("config.json"))
 }
 
 fn load_config(app: &AppHandle) -> AppConfig {
@@ -145,6 +190,9 @@ fn current_hotkey_state(runtime: &HotkeyRuntime) -> HotkeyState {
 
 #[tauri::command]
 fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
+    let _guard = NOTES_LOCK
+        .lock()
+        .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
     let path = notes_file(&app)?;
     if !path.exists() {
         return Ok(Vec::new());
@@ -158,6 +206,9 @@ fn load_notes(app: AppHandle) -> Result<Vec<Note>, String> {
 
 #[tauri::command]
 fn save_notes(app: AppHandle, notes: Vec<Note>) -> Result<(), String> {
+    let _guard = NOTES_LOCK
+        .lock()
+        .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
     let path = notes_file(&app)?;
     let dir = path
         .parent()
@@ -190,6 +241,94 @@ fn hotkey_state(state: State<'_, HotkeyRuntime>) -> HotkeyState {
 }
 
 #[tauri::command]
+fn data_dir_info(app: AppHandle) -> Result<DataDirInfo, String> {
+    let default_dir = default_data_dir(&app)?;
+    let dir = resolve_data_dir(&app)?;
+    Ok(DataDirInfo {
+        is_default: dir == default_dir,
+        dir: dir.to_string_lossy().to_string(),
+        notice: None,
+    })
+}
+
+fn copy_notes(from: &Path, to: &Path, overwrite: bool) -> Result<(), String> {
+    if !from.exists() {
+        return Ok(());
+    }
+    if to.exists() && !overwrite {
+        return Ok(());
+    }
+    fs::copy(from, to)
+        .map(|_| ())
+        .map_err(|err| format!("迁移 {} 失败: {err}", from.display()))
+}
+
+#[tauri::command]
+fn set_data_dir(app: AppHandle, path: Option<String>) -> Result<DataDirInfo, String> {
+    let _guard = NOTES_LOCK
+        .lock()
+        .map_err(|_| "数据锁被占用，请稍后重试".to_string())?;
+    let default_dir = default_data_dir(&app)?;
+    let current_dir = resolve_data_dir(&app)?;
+    let reset_to_default = !matches!(&path, Some(value) if !value.trim().is_empty());
+    let target = match path {
+        Some(value) if !value.trim().is_empty() => PathBuf::from(value.trim()),
+        _ => default_dir.clone(),
+    };
+    if !target.is_absolute() {
+        return Err("请选择一个绝对路径的文件夹".to_string());
+    }
+    if target == current_dir {
+        return Ok(DataDirInfo {
+            is_default: target == default_dir,
+            dir: target.to_string_lossy().to_string(),
+            notice: None,
+        });
+    }
+
+    fs::create_dir_all(&target).map_err(|err| format!("无法创建目标文件夹: {err}"))?;
+    let probe = target.join(".fnote-write-test");
+    fs::write(&probe, b"ok").map_err(|err| format!("目标文件夹不可写: {err}"))?;
+    let _ = fs::remove_file(&probe);
+
+    // Explicitly chosen folder: adopt notes already living there instead of
+    // destroying them. Restoring the default folder or choosing an empty one
+    // carries the current notes along.
+    let target_has_notes = target.join("notes.json").exists();
+    let mut notice = None;
+    if target_has_notes && !reset_to_default {
+        notice = Some(
+            "目标文件夹已有笔记，已显示该文件夹里的笔记；原位置的笔记仍保留在旧文件夹中。"
+                .to_string(),
+        );
+    } else {
+        copy_notes(&current_dir.join("notes.json"), &target.join("notes.json"), true)?;
+        copy_notes(
+            &current_dir.join("notes.json.bak"),
+            &target.join("notes.json.bak"),
+            true,
+        )?;
+    }
+
+    let config = load_config(&app);
+    let is_default = target == default_dir;
+    let next = AppConfig {
+        hotkey: config.hotkey,
+        data_dir: if is_default {
+            None
+        } else {
+            Some(target.to_string_lossy().to_string())
+        },
+    };
+    save_config(&app, &next)?;
+    Ok(DataDirInfo {
+        dir: target.to_string_lossy().to_string(),
+        is_default,
+        notice,
+    })
+}
+
+#[tauri::command]
 fn set_hotkey(
     app: AppHandle,
     state: State<'_, HotkeyRuntime>,
@@ -214,6 +353,7 @@ fn set_hotkey(
                 &app,
                 &AppConfig {
                     hotkey: canonical.clone(),
+                    data_dir: load_config(&app).data_dir,
                 },
             ) {
                 let _ = app.global_shortcut().unregister(shortcut);
@@ -262,6 +402,7 @@ pub fn run() {
     let handler_runtime = runtime.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -287,12 +428,15 @@ pub fn run() {
             save_notes,
             hide_window,
             hotkey_state,
-            set_hotkey
+            set_hotkey,
+            data_dir_info,
+            set_data_dir
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             app.manage(runtime.clone());
 
+            migrate_legacy_data(&handle);
             let config = load_config(&handle);
             if let Ok(mut slot) = runtime.configured.lock() {
                 *slot = config.hotkey.clone();

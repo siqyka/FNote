@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import type { HotkeyState, Note } from "../types";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { DataDirInfo, HotkeyState, Note } from "../types";
 
 /**
  * When the UI is opened in a plain browser (`npm run dev` without Tauri) we
@@ -100,6 +101,31 @@ export async function hideMainWindow(): Promise<void> {
     return;
   }
   window.blur();
+}
+
+export async function getDataDirInfo(): Promise<DataDirInfo> {
+  if (isTauriRuntime) {
+    return invoke<DataDirInfo>("data_dir_info");
+  }
+  return { dir: "浏览器预览模式（localStorage）", is_default: true, notice: null };
+}
+
+export async function setDataDir(path: string | null): Promise<DataDirInfo> {
+  if (!isTauriRuntime) {
+    throw new Error("仅桌面版支持更改数据存放位置");
+  }
+  return invoke<DataDirInfo>("set_data_dir", { path });
+}
+
+export async function pickDataDir(defaultPath: string): Promise<string | null> {
+  if (!isTauriRuntime) return null;
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "选择 FNote 数据存放位置",
+    defaultPath: defaultPath || undefined,
+  });
+  return typeof selected === "string" ? selected : null;
 }
 
 export async function onNewNote(callback: () => void): Promise<() => void> {
